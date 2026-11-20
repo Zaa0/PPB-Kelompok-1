@@ -44,12 +44,21 @@ IconData iconForCategory(String category) {
       return Icons.book_outlined;
     case 'organisasi':
       return Icons.groups_outlined;
+    case 'pribadi':
+      return Icons.chat_bubble_outline;
     default:
       return Icons.topic_outlined;
   }
 }
 
-Color colorForCategory(String category) => const Color(0xFF3B82F6);
+Color colorForCategory(String category) {
+  switch (category) {
+    case 'pribadi':
+      return const Color(0xFF8B5CF6); // ungu khas chat pribadi
+    default:
+      return const Color(0xFF3B82F6);
+  }
+}
 
 // Model data chat room.
 // Field tampilan (icon, color) tidak ikut diserialisasi; cukup diturunkan dari
@@ -64,6 +73,8 @@ class ChatRoom {
   final List<String> memberIds; // id user anggota room
   final String createdById; // id pembuat room = admin
   final String inviteCode; // kode undangan unik per room
+  final String keySalt; // garam turunan kunci E2E (server, bukan rahasia)
+  final String peerPublicKey; // kunci publik lawan (chat pribadi)
   final bool allowGuest; // true = guest boleh kirim pesan
   final IconData icon;
   final Color color;
@@ -80,10 +91,14 @@ class ChatRoom {
     this.icon = Icons.book_outlined,
     this.color = const Color(0xFF3B82F6),
     this.inviteCode = '',
+    this.keySalt = '',
+    this.peerPublicKey = '',
     this.allowGuest = false,
   });
 
   int get memberCount => memberIds.length;
+
+  bool get isPribadi => category == 'pribadi';
 
   ChatRoom copyWith({
     String? lastMessage,
@@ -92,6 +107,8 @@ class ChatRoom {
     List<String>? memberIds,
     String? createdById,
     String? inviteCode,
+    String? keySalt,
+    String? peerPublicKey,
     bool? allowGuest,
   }) {
     return ChatRoom(
@@ -106,6 +123,8 @@ class ChatRoom {
       icon: icon,
       color: color,
       inviteCode: inviteCode ?? this.inviteCode,
+      keySalt: keySalt ?? this.keySalt,
+      peerPublicKey: peerPublicKey ?? this.peerPublicKey,
       allowGuest: allowGuest ?? this.allowGuest,
     );
   }
@@ -120,6 +139,8 @@ class ChatRoom {
     'memberIds': memberIds,
     'createdById': createdById,
     'inviteCode': inviteCode,
+    'keySalt': keySalt,
+    'peerPublicKey': peerPublicKey,
     'allowGuest': allowGuest,
   };
 
@@ -137,6 +158,8 @@ class ChatRoom {
           .toList(),
       createdById: (json['createdById'] ?? '') as String,
       inviteCode: (json['inviteCode'] ?? '') as String,
+      keySalt: (json['keySalt'] ?? '') as String,
+      peerPublicKey: (json['peerPublicKey'] ?? '') as String,
       allowGuest: (json['allowGuest'] ?? false) as bool,
       icon: iconForCategory(category),
       color: colorForCategory(category),
@@ -184,6 +207,20 @@ class ChatMessage {
   }
 
   bool isSentBy(String userId) => senderId == userId;
+
+  // Salin dengan teks terbaca (hasil dekripsi E2E di perangkat).
+  ChatMessage copyWith({String? text}) => ChatMessage(
+    id: id,
+    senderId: senderId,
+    senderName: senderName,
+    text: text ?? this.text,
+    createdAt: createdAt,
+    attachmentUrl: attachmentUrl,
+    attachmentName: attachmentName,
+    attachmentIsImage: attachmentIsImage,
+    attachmentSize: attachmentSize,
+    pending: pending,
+  );
 
   Map<String, dynamic> toJson() => {
     'id': id,

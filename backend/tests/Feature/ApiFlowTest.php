@@ -157,7 +157,22 @@ class ApiFlowTest extends TestCase
             'name' => 'Room', 'category' => 'topik',
         ])->json('room');
 
-        $this->actingAs($b['user'], 'sanctum')->postJson("/api/rooms/{$room['id']}/messages", ['text' => 'halo'])
+        // Keamanan: yang belum gabung tidak bisa kirim pesan (403),
+        // dan room privat tidak ikut tampil di daftar room B.
+        $this->actingAs($b['user'], 'sanctum')
+            ->postJson("/api/rooms/{$room['id']}/messages", ['text' => 'halo'])
+            ->assertForbidden();
+        $this->actingAs($b['user'], 'sanctum')
+            ->getJson('/api/rooms')
+            ->assertOk()
+            ->assertJsonCount(0, 'rooms');
+
+        // Setelah gabung lewat kode undangan, baru bisa kirim.
+        $this->actingAs($b['user'], 'sanctum')
+            ->postJson('/api/rooms/join', ['code' => $room['invite_code']])
+            ->assertOk();
+        $this->actingAs($b['user'], 'sanctum')
+            ->postJson("/api/rooms/{$room['id']}/messages", ['text' => 'halo'])
             ->assertCreated();
 
         $this->actingAs($a['user'], 'sanctum')->postJson("/api/rooms/{$room['id']}/kick", [
@@ -171,5 +186,48 @@ class ApiFlowTest extends TestCase
         $this->actingAs($a['user'], 'sanctum')->getJson("/api/rooms/{$room['id']}/members")
             ->assertOk()
             ->assertJsonCount(1, 'members');
+    }
+
+    public function test_chat_pribadi_via_nim(): void
+    {
+        $a = $this->register('Andrian', 'andrian@sampel.ac.id', '2401020157');
+        $b = $this->register('Fitri', 'fitri@sampel.ac.id', '2401020135');
+
+        // A menemukan B lewat NIM (add friend ala game).
+        $this->actingAs($a['user'], 'sanctum')
+            ->getJson('/api/users/by-nim/2401020135')
+            ->assertOk()
+            ->assertJsonPath('user.nim', '2401020135');
+        $this->actingAs($a['user'], 'sanctum')
+            ->getJson('/api/users/by-nim/0000000000')
+            ->assertNotFound();
+
+        // A memulai DM; room pribadi dibuat dengan kedua member.
+        $dm = $this->actingAs($a['user'], 'sanctum')
+            ->postJson('/api/rooms/dm', ['nim' => '2401020135'])
+            ->assertOk()
+            ->json('room');
+        $this->assertSame('pribadi', $dm['category']);
+        $this->assertCount(2, $dm['members']);
+
+        // B membuka DM yang sama -> room yang sama, bukan dobel.
+        $dm2 = $this->actingAs($b['user'], 'sanctum')
+            ->postJson('/api/rooms/dm', ['nim' => '2401020157'])
+            ->assertOk()
+            ->json('room');
+        $this->assertSame($dm['id'], $dm2['id']);
+
+        // Isi pesan bisa ciphertext E2E (server hanya menyimpan apa adanya).
+        $this->actingAs($b['user'], 'sanctum')
+            ->postJson("/api/rooms/{$dm['id']}/messages", [
+                'text' => 'enc:v1:QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVoxMjM0NTY3ODk=',
+            ])->assertCreated();
+
+        // DM tidak bocor ke daftar room user ketiga.
+        $c = $this->register('Cici', 'cici@sampel.ac.id', '2401020166');
+        $this->actingAs($c['user'], 'sanctum')
+            ->getJson('/api/rooms')
+            ->assertOk()
+            ->assertJsonCount(0, 'rooms');
     }
 }

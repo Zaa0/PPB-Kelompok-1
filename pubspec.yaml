@@ -48,6 +48,8 @@ dependencies:
   get_video_thumbnail: ^0.9.0
   just_audio: ^0.10.0
   record: 5.1.2
+  cryptography: ^2.7.0
+  crypto: ^3.0.3
 
 dev_dependencies:
   flutter_test:

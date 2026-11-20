@@ -17,6 +17,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::patch('/me', [AuthController::class, 'updateAlias']);
     Route::post('/logout', [AuthController::class, 'logout']);
 
+    // Chat pribadi: cari mahasiswa lewat NIM lalu mulai/buka percakapan.
+    Route::get('/users/by-nim/{nim}', [AuthController::class, 'findByNim']);
+    Route::post('/rooms/dm', [RoomController::class, 'dm']);
+
     Route::get('/rooms', [RoomController::class, 'index']);
     Route::post('/rooms/join', [RoomController::class, 'join']);
     Route::post('/rooms', [RoomController::class, 'store']);

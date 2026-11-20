@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../data/api_client.dart';
@@ -32,7 +33,7 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
     context.read<AppState>().ensureSession(
           isGuest: widget.isGuest,
           userName: widget.userName,
@@ -138,6 +139,156 @@ class _HomeScreenState extends State<HomeScreen>
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  // ── Chat pribadi: cari mahasiswa lewat NIM lalu mulai percakapan ──
+  void _chatPribadiDialog() {
+    final nimCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          NimResult? hasil;
+          bool mencari = false;
+          String? error;
+          Future<void> cari() async {
+            setDlg(() {
+              mencari = true;
+              error = null;
+              hasil = null;
+            });
+            try {
+              final app = context.read<AppState>();
+              final api = app.api;
+              final tkn = app.token;
+              if (api == null || tkn == null) {
+                if (ctx.mounted) {
+                  setDlg(() => error = 'Mode offline - tidak bisa mencari.');
+                }
+                return;
+              }
+              final h = await api.findByNim(tkn, nimCtrl.text.trim());
+              if (ctx.mounted) setDlg(() => hasil = h);
+            } on ApiException catch (e) {
+              if (ctx.mounted) setDlg(() => error = e.message);
+            }
+            if (ctx.mounted) setDlg(() => mencari = false);
+          }
+
+          Future<void> mulai() async {
+            final app = context.read<AppState>();
+            Navigator.pop(ctx);
+            try {
+              final room = await app.mulaiChatPribadi(hasil!.nim);
+              if (!mounted) return;
+              if (_isWide) setState(() => _selectedRoom = room);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Chat pribadi dengan ${room.name == 'Chat Pribadi' ? hasil!.name : room.name} terbuka - pesan terenkripsi end-to-end',
+                  ),
+                ),
+              );
+            } on ApiException catch (e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(e.message)),
+              );
+            }
+          }
+
+          return AlertDialog(
+            title: const Text('Chat Pribadi'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Cari teman lewat NIM-nya (semacam add friend di game). Isi pesan kalian terenkripsi end-to-end.',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: nimCtrl,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                        decoration: const InputDecoration(
+                          labelText: 'NIM mahasiswa',
+                          hintText: 'cth: 2401020157',
+                          border: OutlineInputBorder(),
+                          prefixIcon: Icon(Icons.badge_outlined),
+                          isDense: true,
+                        ),
+                        onSubmitted: (_) => cari(),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      onPressed: mencari ? null : cari,
+                      icon: mencari
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.search),
+                    ),
+                  ],
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 10),
+                  Text(error!, style: const TextStyle(color: Colors.red, fontSize: 12.5)),
+                ],
+                if (hasil != null) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        CircleAvatar(
+                          backgroundColor: Theme.of(ctx).colorScheme.primary.withValues(alpha: 0.15),
+                          child: Text(
+                            hasil!.name.isNotEmpty ? hasil!.name[0].toUpperCase() : '?',
+                            style: TextStyle(color: Theme.of(ctx).colorScheme.primary),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(hasil!.realName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                              Text('NIM ${hasil!.nim}', style: const TextStyle(fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                        FilledButton.tonal(
+                          onPressed: mulai,
+                          child: const Text('Chat'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Tutup'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -314,6 +465,15 @@ class _HomeScreenState extends State<HomeScreen>
                     ),
                   const SizedBox(height: 10),
                   _dialItem(
+                    icon: Icons.person_search,
+                    label: 'Chat Pribadi (NIM)',
+                    onTap: () {
+                      setState(() => _fabOpen = false);
+                      _chatPribadiDialog();
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  _dialItem(
                     icon: Icons.vpn_key_outlined,
                     label: 'Gabung dengan Kode',
                     onTap: () {
@@ -424,6 +584,7 @@ class _HomeScreenState extends State<HomeScreen>
               _buildRoomList(app, 'matkul'),
               _buildRoomList(app, 'organisasi'),
               _buildRoomList(app, 'topik'),
+              _buildRoomList(app, 'pribadi'),
             ],
           ),
         ),
@@ -442,6 +603,7 @@ class _HomeScreenState extends State<HomeScreen>
               _buildRoomList(app, 'matkul'),
               _buildRoomList(app, 'organisasi'),
               _buildRoomList(app, 'topik'),
+              _buildRoomList(app, 'pribadi'),
             ],
           ),
         ),
@@ -541,6 +703,12 @@ class _HomeScreenState extends State<HomeScreen>
                   tooltip: 'Gabung dengan kode',
                   icon: const Icon(Icons.vpn_key_outlined, color: Colors.white),
                   onPressed: _joinDialog,
+                ),
+              if (_isWide && !app.isGuest)
+                IconButton(
+                  tooltip: 'Chat pribadi (cari NIM)',
+                  icon: const Icon(Icons.person_search, color: Colors.white),
+                  onPressed: _chatPribadiDialog,
                 ),
               if (_isWide && !app.isGuest)
                 IconButton(
@@ -666,6 +834,7 @@ class _HomeScreenState extends State<HomeScreen>
               Tab(text: 'Mata Kuliah'),
               Tab(text: 'Organisasi'),
               Tab(text: 'Topik Bebas'),
+              Tab(text: 'Pribadi'),
             ],
           ),
         ],
@@ -1083,7 +1252,12 @@ class _HomeScreenState extends State<HomeScreen>
                           contentPadding: EdgeInsets.zero,
                           leading: Icon(r.icon, color: r.color),
                           title: Text(r.name),
-                          subtitle: Text('Kode: ${r.inviteCode}'),
+                          // Chat pribadi tidak punya kode undangan (privat).
+                          subtitle: Text(
+                            r.isPribadi
+                                ? 'Chat pribadi • terenkripsi 🔒'
+                                : 'Kode: ${r.inviteCode.length == 64 ? r.inviteCode.substring(0, 8) : r.inviteCode}',
+                          ),
                         ),
                     ],
                   ),

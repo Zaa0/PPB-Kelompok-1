@@ -27,20 +27,28 @@ class MessageController extends Controller
 
     public function store(Request $request, Room $room): JsonResponse
     {
+        // Keamanan: harus JADI ANGGOTA room (atau guest di room topik bebas).
+        // (Dulu siapa pun bisa kirim ke room mana pun dan otomatis ikut
+        // jadi anggota - bocor.)
+        $isMember = $room->members()->where('users.id', $request->user()->id)->exists();
+        $bolehGuest = $room->allow_guest && $request->user()->is_guest;
+        if (! $isMember && ! $bolehGuest) {
+            return response()->json(['message' => 'Kamu belum gabung room ini.'], 403);
+        }
+
         if ($request->user()->is_guest && ! $room->allow_guest) {
             return response()->json(['message' => 'Guest hanya bisa mengirim pesan di room yang mengizinkan tamu.'], 403);
         }
 
         $request->validate([
             // Teks boleh kosong kalau mengirim lampiran (dan sebaliknya).
-            'text' => ['nullable', 'string', 'max:1000', 'required_without:file'],
+            // Ciphertext enkripsi end-to-end bisa melebihi 1000 char.
+            'text' => ['nullable', 'string', 'max:4000', 'required_without:file'],
             'file' => ['nullable', 'file', 'max:10240'],
         ]);
 
-        // User non-guest yang mengirim pesan otomatis jadi anggota room.
-        if (! $request->user()->is_guest) {
-            $room->members()->syncWithoutDetaching([$request->user()->id]);
-        }
+        // Hapus auto-join: keanggotaan hanya lewat kode undangan / DM.
+        // (Dulu siapa pun yang kirim pesan otomatis jadi anggota room.)
 
         $attachmentPath = null;
         $attachmentName = null;

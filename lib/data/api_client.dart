@@ -25,6 +25,7 @@ class AuthResult {
   final String? nim;
   final String? email;
   final bool isGuest;
+  final String? publicKey; // kunci publik E2E (chat pribadi)
 
   const AuthResult({
     required this.token,
@@ -34,6 +35,24 @@ class AuthResult {
     required this.nim,
     required this.email,
     required this.isGuest,
+    this.publicKey,
+  });
+}
+
+// Hasil pencarian mahasiswa lewat NIM (untuk chat pribadi).
+class NimResult {
+  final int userId;
+  final String name;
+  final String realName;
+  final String nim;
+  final String? publicKey;
+
+  const NimResult({
+    required this.userId,
+    required this.name,
+    required this.realName,
+    required this.nim,
+    this.publicKey,
   });
 }
 
@@ -123,12 +142,46 @@ class ApiClient {
       nim: user['nim'] as String?,
       email: user['email'] as String?,
       isGuest: user['is_guest'] == true,
+      publicKey: user['public_key'] as String?,
     );
   }
 
-  // Ubah NAMA TAMPIL (alias); nama asli & NIM tetap.
-  Future<void> updateAlias(String token, String alias) async {
-    await _call('PATCH', 'me', token: token, body: {'alias': alias});
+  // Ubah NAMA TAMPIL (alias) dan/atau unggah kunci publik E2E.
+  Future<void> updateAlias(
+    String token,
+    String alias, {
+    String? publicKey,
+  }) async {
+    await _call(
+      'PATCH',
+      'me',
+      token: token,
+      body: {'alias': alias, 'public_key': ?publicKey},
+    );
+  }
+
+  // Cari mahasiswa lain lewat NIM (add friend ala game).
+  Future<NimResult> findByNim(String token, String nim) async {
+    final data = await _call('GET', 'users/by-nim/$nim', token: token);
+    final u = (data as Map<String, dynamic>)['user'] as Map<String, dynamic>;
+    return NimResult(
+      userId: (u['id'] as num).toInt(),
+      name: (u['name'] ?? 'User') as String,
+      realName: (u['real_name'] ?? u['name'] ?? 'User') as String,
+      nim: (u['nim'] ?? '') as String,
+      publicKey: u['public_key'] as String?,
+    );
+  }
+
+  // Mulai/buka percakapan pribadi 1 lawan 1 dengan pemilik NIM.
+  Future<ApiRoom> startDm(String token, String nim) async {
+    final data = await _call(
+      'POST',
+      'rooms/dm',
+      token: token,
+      body: {'nim': nim},
+    );
+    return _roomFrom((data as Map<String, dynamic>)['room'] as Map<String, dynamic>);
   }
 
   // ── Room ──
@@ -146,12 +199,18 @@ class ApiClient {
     required String name,
     String description = '',
     required String category,
+    String? inviteCodeHash, // hash kode undangan (E2E) - server tak lihat kode
   }) async {
     final data = await _call(
       'POST',
       'rooms',
       token: token,
-      body: {'name': name, 'description': description, 'category': category},
+      body: {
+        'name': name,
+        'description': description,
+        'category': category,
+        'invite_code_hash': ?inviteCodeHash,
+      },
     );
     return _roomFrom((data as Map<String, dynamic>)['room'] as Map<String, dynamic>);
   }
@@ -269,6 +328,7 @@ class ApiClient {
       nim: user['nim'] as String?,
       email: user['email'] as String?,
       isGuest: user['is_guest'] == true,
+      publicKey: user['public_key'] as String?,
     );
   }
 
@@ -292,9 +352,13 @@ class ApiClient {
             .map((e) => '$e')
             .toList(),
         createdById: '${j['created_by'] ?? ''}',
-        icon: iconForRoomName(j['name'] ?? ''),
-        color: colorForRoomName(j['name'] ?? ''),
+        icon: category == 'pribadi'
+            ? iconForCategory('pribadi')
+            : iconForRoomName(j['name'] ?? ''),
+        color: colorForCategory(category),
         inviteCode: (j['invite_code'] ?? '') as String,
+        keySalt: (j['key_salt'] ?? '') as String,
+        peerPublicKey: (j['peer_public_key'] ?? '') as String,
         allowGuest: j['allow_guest'] == true,
       ),
     );

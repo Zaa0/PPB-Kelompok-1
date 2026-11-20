@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
-#[Fillable(['name', 'description', 'category', 'invite_code', 'allow_guest', 'created_by'])]
+#[Fillable(['name', 'description', 'category', 'invite_code', 'key_salt', 'allow_guest', 'created_by'])]
 class Room extends Model
 {
     protected function casts(): array

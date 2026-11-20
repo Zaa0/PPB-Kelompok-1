@@ -310,17 +310,31 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
+                    Builder(builder: (context) {
+                      // Chat pribadi: judulnya nama lawan bicara, bukan
+                      // "Chat Pribadi" generik.
+                      var judul = widget.room.name;
+                      if (widget.room.isPribadi) {
+                        final app = context.watch<AppState>();
+                        final lawan = app.membersFor(widget.room).where(
+                              (m) => m.id != app.userId,
+                            );
+                        if (lawan.isNotEmpty) judul = lawan.first.name;
+                      }
+                      return Text(
+                        judul,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      );
+                    }),
                     Text(
-                      widget.room.name,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      '${widget.room.memberCount} anggota • ${widget.room.category == 'matkul'
+                      widget.room.isPribadi
+                          ? 'Chat pribadi • terenkripsi end-to-end 🔒'
+                          : '${widget.room.memberCount} anggota • ${widget.room.category == 'matkul'
                           ? 'Mata Kuliah'
                           : widget.room.category == 'organisasi'
                           ? 'Organisasi'

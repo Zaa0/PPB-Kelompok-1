@@ -76,21 +76,47 @@ class AuthController extends Controller
         return response()->json(['user' => $this->formatUser($request->user())]);
     }
 
-    // Ubah NAMA TAMPIL (alias) di chat; nama asli & NIM tidak bisa diubah.
+    // Ubah NAMA TAMPIL (alias) dan/atau kunci publik E2E; nama asli & NIM
+    // tidak bisa diubah. Kunci publik dipakai lawan bicara untuk turunan
+    // kunci chat pribadi (ECDH) - server tidak pernah punya kunci privat.
     public function updateAlias(Request $request): JsonResponse
     {
         $data = $request->validate([
             'alias' => ['nullable', 'string', 'max:60'],
+            'public_key' => ['nullable', 'string', 'max:200'],
         ]);
 
         $user = $request->user();
         $user->alias = trim((string) ($data['alias'] ?? '')) ?: null;
+        if (array_key_exists('public_key', $data)) {
+            $user->public_key = $data['public_key'];
+        }
         $user->save();
 
         return response()->json([
-            'message' => 'Nama tampil diperbarui',
+            'message' => 'Profil diperbarui',
             'user' => $this->formatUser($user),
         ]);
+    }
+
+    // Cari mahasiswa lain lewat NIM (semacam add friend di game).
+    public function findByNim(Request $request, string $nim): JsonResponse
+    {
+        $user = User::where('nim', trim($nim))
+            ->where('is_guest', false)
+            ->first(['id', 'name', 'alias', 'nim', 'public_key']);
+
+        if (! $user) {
+            return response()->json(['message' => 'NIM tidak ditemukan'], 404);
+        }
+
+        return response()->json(['user' => [
+            'id' => $user->id,
+            'name' => $user->alias ?? $user->name,
+            'real_name' => $user->name,
+            'nim' => $user->nim,
+            'public_key' => $user->public_key,
+        ]]);
     }
 
     private function respondWithToken(User $user, string $message): JsonResponse
@@ -111,6 +137,7 @@ class AuthController extends Controller
             'nim' => $user->nim,
             'email' => $user->email,
             'is_guest' => $user->is_guest,
+            'public_key' => $user->public_key,
         ];
     }
 }

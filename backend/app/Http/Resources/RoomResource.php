@@ -14,14 +14,25 @@ class RoomResource extends JsonResource
     {
         $user = $request->user();
 
+        // Chat pribadi: kirim kunci publik lawan bicara supaya HP bisa
+        // menurunkan kunci room via ECDH (server hanya menyimpan kunci
+        // publik, tidak pernah punya kunci privat).
+        $peerPublicKey = null;
+        if ($this->category === 'pribadi') {
+            $peer = $this->members->firstWhere('id', '!=', $user?->id);
+            $peerPublicKey = $peer?->public_key;
+        }
+
         return [
             'id' => $this->id,
             'name' => $this->name,
             'category' => $this->category,
             'description' => $this->description,
             'invite_code' => $this->invite_code,
+            'key_salt' => $this->key_salt,
             'allow_guest' => $this->allow_guest,
             'created_by' => $this->created_by,
+            'peer_public_key' => $peerPublicKey,
             'member_count' => $this->members_count ?? $this->members()->count(),
             'members' => $this->members->pluck('id'),
             'is_member' => $user !== null && $this->members->contains('id', $user->id),
