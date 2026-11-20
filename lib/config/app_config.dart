@@ -10,7 +10,14 @@ const kApiUrlOverride = String.fromEnvironment('API_URL');
 
 String apiBaseUrl() {
   if (kApiUrlOverride.isNotEmpty) return kApiUrlOverride;
-  if (kIsWeb) return 'http://localhost:8000/api';
+  if (kIsWeb) {
+    // Versi web yang disajikan lewat tunnel/backend (jalur /app/):
+    // API ada di origin yang sama, jadi tidak perlu localhost.
+    if (Uri.base.path.startsWith('/app')) {
+      return '${Uri.base.origin}/api';
+    }
+    return 'http://localhost:8000/api';
+  }
   // HP fisik & emulator Android: server di laptop lewat IP WiFi.
   // (10.0.2.2 hanya berlaku di emulator, tidak di HP beneran.)
   if (defaultTargetPlatform == TargetPlatform.android) {
