@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../data/api_client.dart';
 import '../state/app_state.dart';
+import 'settings_screen.dart';
 import '../theme/chat_theme.dart';
 import 'home_screen.dart';
 
@@ -50,8 +51,24 @@ class WelcomeScreen extends StatelessWidget {
     }
     return Scaffold(
       backgroundColor: const Color(0xFF1E3A8A),
-      body: SafeArea(
-        child: LayoutBuilder(
+      body: Stack(
+        children: [
+          // Tombol pengaturan di layar awal: alamat server harus bisa diubah
+          // SEBELUM login (misal saat ganti ke alamat tunnel di kampus).
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topRight,
+              child: IconButton(
+                tooltip: 'Pengaturan (alamat server)',
+                icon: const Icon(Icons.settings_outlined, color: Colors.white70),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const Scaffold(body: SettingsBody())),
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: LayoutBuilder(
           builder: (context, constraints) {
             final isWide = constraints.maxWidth >= 900;
             if (isWide) {
@@ -121,6 +138,8 @@ class WelcomeScreen extends StatelessWidget {
             );
           },
         ),
+          ),
+        ],
       ),
     );
   }
