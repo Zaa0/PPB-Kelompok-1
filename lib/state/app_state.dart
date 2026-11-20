@@ -56,6 +56,7 @@ class AppState extends ChangeNotifier {
   bool _loadingRooms = false;
   bool get loadingRooms => _loadingRooms;
   bool _offline = false;
+  int _gagalBeruntun = 0; // debounce: jangan langsung offline bila 1 request gagal
   bool get offlineMode => _offline;
 
   List<ChatRoom> _rooms = List.from(DummyData.rooms);
@@ -119,6 +120,7 @@ class AppState extends ChangeNotifier {
     _token = null;
     stopPolling();
     _offline = false;
+      _gagalBeruntun = 0;
     unawaited(_repo?.clearSession());
     notifyListeners();
     return true;
@@ -205,6 +207,7 @@ class AppState extends ChangeNotifier {
       _isGuest = me.isGuest;
       _currentUserId = '${me.userId}';
       _offline = false;
+      _gagalBeruntun = 0;
       if (!_isGuest) await _pastikanKeypair(me);
       await refreshRooms(silent: true);
       _startRoomRefresh();
@@ -227,7 +230,9 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  // Token mati (401) = paksa keluar dari sesi; selain itu tandai offline.
+  // Token mati (401) = paksa keluar dari sesi. Selain itu: jaringan
+  // bermasalah. Offline baru ditandai setelah 2 gagal beruntun, karena di
+  // jalur tunnel + HP satu request lambat itu biasa - jangan panik duluan.
   void _handleApiError(ApiException e) {
     if (e.statusCode == 401) {
       _token = null;
@@ -237,7 +242,8 @@ class AppState extends ChangeNotifier {
       _currentUserId = 'me';
       _saveSession(clear: true);
     } else {
-      _offline = true;
+      _gagalBeruntun++;
+      if (_gagalBeruntun >= 2 || _offline) _offline = true;
     }
     notifyListeners();
   }
@@ -532,6 +538,7 @@ class AppState extends ChangeNotifier {
       _joinedIds = {for (final r in list) if (r.isMember) r.room.id};
       _lastRoomsSig = sig;
       _offline = false;
+      _gagalBeruntun = 0;
       _detectUnread(list);
       if (berubah) _saveRooms();
     } on ApiException catch (e) {
@@ -677,6 +684,7 @@ class AppState extends ChangeNotifier {
       _unreadByRoom.remove(room.id);
       _saveMessages(room.id);
       _offline = false;
+      _gagalBeruntun = 0;
       notifyListeners();
     } on ApiException catch (e) {
       _handleApiError(e);
@@ -714,6 +722,7 @@ class AppState extends ChangeNotifier {
         _bumpRoomLastMessage(room.id, teksPesan);
         _saveMessages(room.id);
         _offline = false;
+      _gagalBeruntun = 0;
         notifyListeners();
         return true;
       } on ApiException catch (e) {
@@ -848,6 +857,7 @@ class AppState extends ChangeNotifier {
     try {
       _membersByRoom[room.id] = await _api!.fetchMembers(_token!, room.id);
       _offline = false;
+      _gagalBeruntun = 0;
       notifyListeners();
     } on ApiException catch (e) {
       _handleApiError(e);
