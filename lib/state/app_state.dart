@@ -243,7 +243,10 @@ class AppState extends ChangeNotifier {
       _saveSession(clear: true);
     } else {
       _gagalBeruntun++;
-      if (_gagalBeruntun >= 2 || _offline) _offline = true;
+      // Ambang 3x gagal (≈15 detik refresh room): tunnel/jaringan sesekali
+      // lambat itu normal - jangan ganggu demo. Bila tunnel benar-benar
+      // mati, semua request gagal cepat sehingga banner muncul dalam ~15 dtk.
+      if (_gagalBeruntun >= 3 || _offline) _offline = true;
     }
     notifyListeners();
   }
