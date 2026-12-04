@@ -54,6 +54,5 @@ docs/*
 !docs/ui-audit/
 !docs/demo/
 !docs/demo/**
-.zcode/
 tools/
 backend/public/app/
