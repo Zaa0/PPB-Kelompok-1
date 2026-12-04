@@ -183,11 +183,16 @@ class _HomeScreenState extends State<HomeScreen>
             try {
               final room = await app.mulaiChatPribadi(hasil!.nim);
               if (!mounted) return;
-              if (_isWide) setState(() => _selectedRoom = room);
+              if (_isWide) {
+                setState(() => _selectedRoom = room);
+              } else {
+                // Di HP: langsung buka percakapannya.
+                _openRoom(room);
+              }
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Chat pribadi dengan ${room.name == 'Chat Pribadi' ? hasil!.name : room.name} terbuka - pesan terenkripsi end-to-end',
+                    'Chat pribadi dengan ${room.name} - pesan terenkripsi end-to-end',
                   ),
                 ),
               );
@@ -1256,7 +1261,7 @@ class _HomeScreenState extends State<HomeScreen>
                           subtitle: Text(
                             r.isPribadi
                                 ? 'Chat pribadi • terenkripsi 🔒'
-                                : 'Kode: ${r.inviteCode.length == 64 ? r.inviteCode.substring(0, 8) : r.inviteCode}',
+                                : 'Kode: ${r.inviteCode}',
                           ),
                         ),
                     ],

@@ -6,18 +6,32 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\RoomResource;
 use App\Models\Room;
 use App\Models\User;
+use App\Support\RoomAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class RoomController extends Controller
 {
+    // Relasi yang dibutuhkan RoomResource; harus selalu dimuat bersama room.
+    private const MUAT = [
+        'members:id,public_key,name,alias',
+        'lastMessage.sender:id,name,alias',
+        'keys:id,room_id,user_id,envelope',
+        'keys.user:id,public_key',
+    ];
+
     public function index(Request $request): JsonResponse
     {
-        // Privasi: user hanya melihat room yang JADI ANGGOTANYA.
-        // (Dulu semua room ikut terkirim - room orang lain bocor.)
-        $rooms = Room::query()
-            ->whereHas('members', fn ($q) => $q->where('users.id', $request->user()->id))
-            ->with(['members:id,public_key', 'lastMessage.sender:id,name'])
+        // Privasi: user hanya melihat room yang JADI ANGGOTANYA. Tamu (guest)
+        // boleh melihat room yang mengizinkan tamu, tanpa bisa masuk ke room lain.
+        $query = Room::query()
+            ->whereHas('members', fn ($q) => $q->where('users.id', $request->user()->id));
+        if ($request->user()->is_guest) {
+            $query->orWhere('allow_guest', true);
+        }
+
+        $rooms = $query
+            ->with(self::MUAT)
             ->withCount('members')
             ->orderBy('id')
             ->get();
@@ -35,17 +49,13 @@ class RoomController extends Controller
             'name' => ['required', 'string', 'max:100'],
             'description' => ['nullable', 'string', 'max:200'],
             'category' => ['required', 'in:matkul,organisasi,topik'],
-            // Enkripsi end-to-end: klien membuat kode undangan, server hanya
-            // menyimpan HASH-nya (kode asli tidak pernah dikirim ke server).
-            'invite_code_hash' => ['nullable', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/'],
         ]);
 
         $room = Room::create([
             'name' => $data['name'],
             'description' => $data['description'] ?? null,
             'category' => $data['category'],
-            'invite_code' => $data['invite_code_hash'] ?? $this->newInviteCode(),
-            'key_salt' => bin2hex(random_bytes(16)),
+            'invite_code' => $this->newInviteCode(),
             // Room topik bebas otomatis boleh diisi guest, sama seperti konsep app.
             'allow_guest' => $data['category'] === 'topik',
             'created_by' => $request->user()->id,
@@ -65,10 +75,11 @@ class RoomController extends Controller
         ]);
 
         $kode = strtoupper(trim($data['code']));
-        // Kode baru disimpan sebagai hash (E2E); room demo lama masih plaintext.
-        $hash = hash('sha256', $kode);
-        $room = Room::where('invite_code', $hash)
-            ->orWhere('invite_code', $kode)
+
+        // Chat pribadi tidak bisa digabung lewat kode - isinya cuma untuk dua orang.
+        // (hash ikut dicek untuk room lama yang kodenya sempat disimpan sebagai hash.)
+        $room = Room::where('category', '!=', 'pribadi')
+            ->where(fn ($q) => $q->where('invite_code', $kode)->orWhere('invite_code', hash('sha256', $kode)))
             ->first();
 
         if (! $room) {
@@ -117,8 +128,7 @@ class RoomController extends Controller
                 'name' => 'Chat Pribadi',
                 'category' => 'pribadi',
                 'invite_code' => bin2hex(random_bytes(32)),
-                'key_salt' => bin2hex(random_bytes(16)),
-                'allow_guest' => false,
+                    'allow_guest' => false,
                 'created_by' => $request->user()->id,
             ]);
             $room->members()->attach([$request->user()->id, $lawan->id]);
@@ -128,7 +138,7 @@ class RoomController extends Controller
 
         return response()->json([
             'message' => 'Chat pribadi siap',
-            'room' => new RoomResource($this->freshRoom($room->fresh(['members:id,public_key', 'lastMessage.sender:id,name'])->loadCount('members'))),
+            'room' => new RoomResource($this->freshRoom($room)),
         ]);
     }
 
@@ -146,7 +156,7 @@ class RoomController extends Controller
 
     private function freshRoom(Room $room): Room
     {
-        return $room->fresh(['members:id,public_key', 'lastMessage.sender:id,name'])->loadCount('members');
+        return $room->fresh(self::MUAT)->loadCount('members');
     }
 
     private function newInviteCode(): string

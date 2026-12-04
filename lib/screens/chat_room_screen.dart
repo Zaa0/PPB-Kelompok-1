@@ -310,40 +310,46 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Builder(builder: (context) {
-                      // Chat pribadi: judulnya nama lawan bicara, bukan
-                      // "Chat Pribadi" generik.
-                      var judul = widget.room.name;
-                      if (widget.room.isPribadi) {
-                        final app = context.watch<AppState>();
-                        final lawan = app.membersFor(widget.room).where(
-                              (m) => m.id != app.userId,
-                            );
-                        if (lawan.isNotEmpty) judul = lawan.first.name;
-                      }
-                      return Text(
-                        judul,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      );
-                    }),
+                    // Chat pribadi: judulnya nama lawan bicara.
                     Text(
-                      widget.room.isPribadi
-                          ? 'Chat pribadi • terenkripsi end-to-end 🔒'
-                          : '${widget.room.memberCount} anggota • ${widget.room.category == 'matkul'
-                          ? 'Mata Kuliah'
-                          : widget.room.category == 'organisasi'
-                          ? 'Organisasi'
-                          : 'Topik Bebas'}',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.7),
-                        fontSize: 11,
+                      widget.room.name,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
                       ),
                       overflow: TextOverflow.ellipsis,
+                    ),
+                    // Gembok kecil = chat terenkripsi end-to-end dan kuncinya
+                    // sudah ada di perangkat ini.
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (app.punyaKunci(widget.room.id)) ...[
+                          const Icon(
+                            Icons.lock,
+                            size: 11,
+                            color: Color(0xFF38BDF8),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Flexible(
+                          child: Text(
+                            widget.room.isPribadi
+                                ? 'Chat pribadi • terenkripsi end-to-end'
+                                : '${widget.room.memberCount} anggota • ${widget.room.category == 'matkul'
+                                    ? 'Mata Kuliah'
+                                    : widget.room.category == 'organisasi'
+                                    ? 'Organisasi'
+                                    : 'Topik Bebas'}',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.7),
+                              fontSize: 11,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -505,7 +511,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           ),
         ),
         // Input
-        if (app.canPostIn(widget.room))
+        if (app.canPostIn(widget.room) && app.menungguKunci(widget.room.id))
+          _buildTungguKunciBar()
+        else if (app.canPostIn(widget.room))
           _buildInputBar()
         else
           _buildGuestBar(),
@@ -885,6 +893,47 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  // Chat sudah terenkripsi tapi kunci room belum sampai ke perangkat ini
+  // (baru gabung): tunggu anggota yang sudah ada mengirimkan kuncinya.
+  Widget _buildTungguKunciBar() {
+    final gelap = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      decoration: BoxDecoration(
+        color: gelap ? UniTalkChatTheme.darkSidebar : UniTalkChatTheme.lightSidebar,
+        border: Border(
+          top: BorderSide(
+            color: gelap ? UniTalkChatTheme.darkBorder : UniTalkChatTheme.lightBorder,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Menunggu kunci enkripsi dari anggota room… Chat terenkripsi '
+              'end-to-end bisa dibuka setelah kuncinya diterima.',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

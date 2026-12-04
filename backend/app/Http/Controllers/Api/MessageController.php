@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Message;
 use App\Models\Room;
+use App\Support\RoomAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -13,6 +14,11 @@ class MessageController extends Controller
 {
     public function index(Request $request, Room $room): JsonResponse
     {
+        // Hanya anggota room (atau tamu yang diizinkan) yang boleh membaca isi.
+        if (! RoomAccess::boleh($request->user(), $room)) {
+            return response()->json(['message' => 'Kamu belum gabung room ini.'], 403);
+        }
+
         $query = $room->messages()->with('sender:id,name,alias')->orderBy('id');
 
         // ?after=<id> dipakai polling: ambil pesan baru saja.
@@ -40,11 +46,20 @@ class MessageController extends Controller
             return response()->json(['message' => 'Guest hanya bisa mengirim pesan di room yang mengizinkan tamu.'], 403);
         }
 
+        // Room yang sudah terenkripsi (dan semua chat pribadi) hanya menerima
+        // teks terenkripsi - server menolak menyimpan pesan polos di situ.
+        $wajibTerenkripsi = $room->category === 'pribadi' || $room->keys()->exists();
+
         $request->validate([
             // Teks boleh kosong kalau mengirim lampiran (dan sebaliknya).
-            // Ciphertext enkripsi end-to-end bisa melebihi 1000 char.
-            'text' => ['nullable', 'string', 'max:4000', 'required_without:file'],
+            // Teks terenkripsi lebih panjang dari pesan aslinya.
+            'text' => [
+                'nullable', 'string', 'max:8000', 'required_without:file',
+                $wajibTerenkripsi ? 'regex:/^enc:v1:[A-Za-z0-9+\/]+={0,2}$/' : 'string',
+            ],
             'file' => ['nullable', 'file', 'max:10240'],
+        ], [
+            'text.regex' => 'Room ini terenkripsi: pesan harus dikirim dalam keadaan terenkripsi.',
         ]);
 
         // Hapus auto-join: keanggotaan hanya lewat kode undangan / DM.

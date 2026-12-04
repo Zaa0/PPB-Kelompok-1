@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Room;
+use App\Support\RoomAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -11,6 +12,10 @@ class MemberController extends Controller
 {
     public function index(Request $request, Room $room): JsonResponse
     {
+        if (! RoomAccess::boleh($request->user(), $room)) {
+            return response()->json(['message' => 'Kamu belum gabung room ini.'], 403);
+        }
+
         $members = $room->members()
             ->orderBy('users.name')
             ->get(['users.id', 'users.name', 'users.alias', 'users.nim', 'users.is_guest']);
@@ -40,6 +45,8 @@ class MemberController extends Controller
         }
 
         $room->members()->detach($data['user_id']);
+        // Hak kunci enkripsinya ikut dicabut (kunci lama tak bisa dipakai baca pesan baru).
+        $room->keys()->where('user_id', $data['user_id'])->delete();
 
         return response()->json(['message' => 'Anggota dikeluarkan']);
     }

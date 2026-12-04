@@ -73,8 +73,7 @@ class ChatRoom {
   final List<String> memberIds; // id user anggota room
   final String createdById; // id pembuat room = admin
   final String inviteCode; // kode undangan unik per room
-  final String keySalt; // garam turunan kunci E2E (server, bukan rahasia)
-  final String peerPublicKey; // kunci publik lawan (chat pribadi)
+  final bool e2eReady; // room sudah terenkripsi end-to-end (menurut server)
   final bool allowGuest; // true = guest boleh kirim pesan
   final IconData icon;
   final Color color;
@@ -91,8 +90,7 @@ class ChatRoom {
     this.icon = Icons.book_outlined,
     this.color = const Color(0xFF3B82F6),
     this.inviteCode = '',
-    this.keySalt = '',
-    this.peerPublicKey = '',
+    this.e2eReady = false,
     this.allowGuest = false,
   });
 
@@ -107,8 +105,7 @@ class ChatRoom {
     List<String>? memberIds,
     String? createdById,
     String? inviteCode,
-    String? keySalt,
-    String? peerPublicKey,
+    bool? e2eReady,
     bool? allowGuest,
   }) {
     return ChatRoom(
@@ -123,8 +120,7 @@ class ChatRoom {
       icon: icon,
       color: color,
       inviteCode: inviteCode ?? this.inviteCode,
-      keySalt: keySalt ?? this.keySalt,
-      peerPublicKey: peerPublicKey ?? this.peerPublicKey,
+      e2eReady: e2eReady ?? this.e2eReady,
       allowGuest: allowGuest ?? this.allowGuest,
     );
   }
@@ -139,8 +135,7 @@ class ChatRoom {
     'memberIds': memberIds,
     'createdById': createdById,
     'inviteCode': inviteCode,
-    'keySalt': keySalt,
-    'peerPublicKey': peerPublicKey,
+    'e2eReady': e2eReady,
     'allowGuest': allowGuest,
   };
 
@@ -158,8 +153,7 @@ class ChatRoom {
           .toList(),
       createdById: (json['createdById'] ?? '') as String,
       inviteCode: (json['inviteCode'] ?? '') as String,
-      keySalt: (json['keySalt'] ?? '') as String,
-      peerPublicKey: (json['peerPublicKey'] ?? '') as String,
+      e2eReady: (json['e2eReady'] ?? false) as bool,
       allowGuest: (json['allowGuest'] ?? false) as bool,
       icon: iconForCategory(category),
       color: colorForCategory(category),

@@ -76,25 +76,19 @@ class AuthController extends Controller
         return response()->json(['user' => $this->formatUser($request->user())]);
     }
 
-    // Ubah NAMA TAMPIL (alias) dan/atau kunci publik E2E; nama asli & NIM
-    // tidak bisa diubah. Kunci publik dipakai lawan bicara untuk turunan
-    // kunci chat pribadi (ECDH) - server tidak pernah punya kunci privat.
+    // Ubah NAMA TAMPIL (alias) di chat; nama asli & NIM tidak bisa diubah.
     public function updateAlias(Request $request): JsonResponse
     {
         $data = $request->validate([
             'alias' => ['nullable', 'string', 'max:60'],
-            'public_key' => ['nullable', 'string', 'max:200'],
         ]);
 
         $user = $request->user();
         $user->alias = trim((string) ($data['alias'] ?? '')) ?: null;
-        if (array_key_exists('public_key', $data)) {
-            $user->public_key = $data['public_key'];
-        }
         $user->save();
 
         return response()->json([
-            'message' => 'Profil diperbarui',
+            'message' => 'Nama tampil diperbarui',
             'user' => $this->formatUser($user),
         ]);
     }
@@ -102,9 +96,13 @@ class AuthController extends Controller
     // Cari mahasiswa lain lewat NIM (semacam add friend di game).
     public function findByNim(Request $request, string $nim): JsonResponse
     {
+        if ($request->user()->is_guest) {
+            return response()->json(['message' => 'Guest tidak bisa mencari atau chat pribadi.'], 403);
+        }
+
         $user = User::where('nim', trim($nim))
             ->where('is_guest', false)
-            ->first(['id', 'name', 'alias', 'nim', 'public_key']);
+            ->first(['id', 'name', 'alias', 'nim']);
 
         if (! $user) {
             return response()->json(['message' => 'NIM tidak ditemukan'], 404);
@@ -115,7 +113,6 @@ class AuthController extends Controller
             'name' => $user->alias ?? $user->name,
             'real_name' => $user->name,
             'nim' => $user->nim,
-            'public_key' => $user->public_key,
         ]]);
     }
 
@@ -137,7 +134,6 @@ class AuthController extends Controller
             'nim' => $user->nim,
             'email' => $user->email,
             'is_guest' => $user->is_guest,
-            'public_key' => $user->public_key,
         ];
     }
 }

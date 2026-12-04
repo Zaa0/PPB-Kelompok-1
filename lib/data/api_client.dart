@@ -10,8 +10,9 @@ import '../models/app_data.dart';
 class ApiException implements Exception {
   final String message;
   final int? statusCode;
+  final Map<String, dynamic>? body; // isi JSON respons error (kalau ada)
 
-  ApiException(this.message, [this.statusCode]);
+  ApiException(this.message, [this.statusCode, this.body]);
 
   @override
   String toString() => message;
@@ -25,7 +26,6 @@ class AuthResult {
   final String? nim;
   final String? email;
   final bool isGuest;
-  final String? publicKey; // kunci publik E2E (chat pribadi)
 
   const AuthResult({
     required this.token,
@@ -35,7 +35,6 @@ class AuthResult {
     required this.nim,
     required this.email,
     required this.isGuest,
-    this.publicKey,
   });
 }
 
@@ -45,14 +44,12 @@ class NimResult {
   final String name;
   final String realName;
   final String nim;
-  final String? publicKey;
 
   const NimResult({
     required this.userId,
     required this.name,
     required this.realName,
     required this.nim,
-    this.publicKey,
   });
 }
 
@@ -65,6 +62,9 @@ class ApiRoom {
   final int? lastSenderId;
   final String? lastSenderName;
   final DateTime? lastAt;
+  // Enkripsi end-to-end: anggota yang sudah punya kunci publik tapi masih
+  // menunggu amplop kunci room (harus disegel oleh yang sudah memegang kunci).
+  final List<KunciPending> pendingKeys;
 
   const ApiRoom({
     required this.room,
@@ -73,7 +73,34 @@ class ApiRoom {
     this.lastSenderId,
     this.lastSenderName,
     this.lastAt,
+    this.pendingKeys = const [],
   });
+}
+
+// Anggota/tamu yang menunggu amplop kunci room.
+class KunciPending {
+  final String userId;
+  final String publicKey; // base64 kunci publik X25519
+
+  const KunciPending({required this.userId, required this.publicKey});
+}
+
+// Kunci identitas akun seperti yang tersimpan di server.
+class IdentitasServer {
+  final String? publicKey;
+  final String? encPriv; // cadangan kunci privat, terenkripsi dengan password
+  final String? encSalt;
+
+  const IdentitasServer({this.publicKey, this.encPriv, this.encSalt});
+}
+
+// Status kunci sebuah room untuk user sekarang.
+class KunciRoom {
+  final bool siap; // room sudah terenkripsi
+  final bool punya; // perangkat ini sudah terdaftar memegang kunci
+  final String? amplop; // amplop kunci untuk saya (belum tentu sudah dibuka)
+
+  const KunciRoom({required this.siap, required this.punya, this.amplop});
 }
 
 class ApiClient {
@@ -144,22 +171,114 @@ class ApiClient {
       nim: user['nim'] as String?,
       email: user['email'] as String?,
       isGuest: user['is_guest'] == true,
-      publicKey: user['public_key'] as String?,
     );
   }
 
-  // Ubah NAMA TAMPIL (alias) dan/atau unggah kunci publik E2E.
-  Future<void> updateAlias(
-    String token,
-    String alias, {
-    String? publicKey,
-  }) async {
-    await _call(
-      'PATCH',
-      'me',
-      token: token,
-      body: {'alias': alias, 'public_key': ?publicKey},
+  // Ubah NAMA TAMPIL (alias); nama asli & NIM tetap.
+  Future<void> updateAlias(String token, String alias) async {
+    await _call('PATCH', 'me', token: token, body: {'alias': alias});
+  }
+
+  // ── Enkripsi end-to-end: identitas & amplop kunci room ──
+  // Server hanya menyimpan & meneruskan; kunci privat tidak pernah dikirim.
+
+  Future<IdentitasServer> fetchIdentitas(String token) async {
+    final data = await _call('GET', 'me/keys', token: token);
+    final j = data as Map<String, dynamic>;
+    return IdentitasServer(
+      publicKey: j['public_key'] as String?,
+      encPriv: j['enc_priv'] as String?,
+      encSalt: j['enc_salt'] as String?,
     );
+  }
+
+  // Daftarkan kunci publik identitas (+ cadangan terenkripsi dengan password
+  // supaya bisa dipakai login di perangkat lain). Kalau akun sudah punya
+  // identitas, server menolak (409); lempar [ApiException] dan panggil
+  // [ditolak] dengan identitas yang terdaftar di server.
+  Future<void> daftarkanIdentitas(
+    String token, {
+    required String publicKey,
+    String? encPriv,
+    String? encSalt,
+    void Function(IdentitasServer terdaftar)? ditolak,
+  }) async {
+    try {
+      await _call('PUT', 'me/keys', token: token, body: {
+        'public_key': publicKey,
+        'enc_priv': ?encPriv,
+        'enc_salt': ?encSalt,
+      });
+    } on ApiException catch (e) {
+      if (e.statusCode == 409 && ditolak != null && e.body != null) {
+        ditolak(IdentitasServer(
+          publicKey: e.body!['public_key'] as String?,
+          encPriv: e.body!['enc_priv'] as String?,
+          encSalt: e.body!['enc_salt'] as String?,
+        ));
+      }
+      rethrow;
+    }
+  }
+
+  // Ganti identitas (dipakai kalau cadangan tidak bisa dibuka); butuh password.
+  Future<void> gantiIdentitas(
+    String token, {
+    required String publicKey,
+    required String encPriv,
+    required String encSalt,
+    required String password,
+  }) async {
+    await _call('PUT', 'me/keys', token: token, body: {
+      'public_key': publicKey,
+      'enc_priv': encPriv,
+      'enc_salt': encSalt,
+      'reset': true,
+      'password': password,
+    });
+  }
+
+  Future<KunciRoom> fetchKunciRoom(String token, String roomId) async {
+    final data = await _call('GET', 'rooms/$roomId/keys', token: token);
+    final j = data as Map<String, dynamic>;
+    return KunciRoom(
+      siap: j['ready'] == true,
+      punya: j['has_key'] == true,
+      amplop: j['envelope'] as String?,
+    );
+  }
+
+  // Anggota pertama menyalakan enkripsi room. Kalau sudah ada yang lebih
+  // dulu, server menjawab 409 - [sudahAktif] dipanggil supaya pemanggil
+  // tinggal mengambil amplopnya sendiri.
+  Future<void> mulaiEnkripsiRoom(
+    String token,
+    String roomId,
+    Map<String, String> amplop, {
+    void Function()? sudahAktif,
+  }) async {
+    try {
+      await _call('POST', 'rooms/$roomId/keys/init', token: token, body: {
+        'envelopes': amplop,
+      });
+    } on ApiException catch (e) {
+      if (e.statusCode == 409) {
+        sudahAktif?.call();
+        return;
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> beriKunciRoom(
+    String token,
+    String roomId,
+    String userId,
+    String amplop,
+  ) async {
+    await _call('POST', 'rooms/$roomId/keys/$userId', token: token, body: {
+      'envelope': amplop,
+    });
   }
 
   // Cari mahasiswa lain lewat NIM (add friend ala game).
@@ -171,7 +290,6 @@ class ApiClient {
       name: (u['name'] ?? 'User') as String,
       realName: (u['real_name'] ?? u['name'] ?? 'User') as String,
       nim: (u['nim'] ?? '') as String,
-      publicKey: u['public_key'] as String?,
     );
   }
 
@@ -201,7 +319,6 @@ class ApiClient {
     required String name,
     String description = '',
     required String category,
-    String? inviteCodeHash, // hash kode undangan (E2E) - server tak lihat kode
   }) async {
     final data = await _call(
       'POST',
@@ -211,7 +328,6 @@ class ApiClient {
         'name': name,
         'description': description,
         'category': category,
-        'invite_code_hash': ?inviteCodeHash,
       },
     );
     return _roomFrom((data as Map<String, dynamic>)['room'] as Map<String, dynamic>);
@@ -276,7 +392,14 @@ class ApiClient {
           final j = jsonDecode(res.body);
           if (j is Map && j['message'] != null) message = j['message'].toString();
         } catch (_) {}
-        throw ApiException(message, res.statusCode);
+        Map<String, dynamic>? isi;
+      try {
+        final b = jsonDecode(res.body);
+        if (b is Map<String, dynamic>) isi = b;
+      } catch (_) {
+        // Body bukan JSON.
+      }
+      throw ApiException(message, res.statusCode, isi);
       }
       final data = jsonDecode(res.body);
       return _messageFrom(
@@ -330,7 +453,6 @@ class ApiClient {
       nim: user['nim'] as String?,
       email: user['email'] as String?,
       isGuest: user['is_guest'] == true,
-      publicKey: user['public_key'] as String?,
     );
   }
 
@@ -343,10 +465,18 @@ class ApiClient {
       lastSenderId: last?['sender_id'] == null ? null : (last!['sender_id'] as num).toInt(),
       lastSenderName: last?['sender_name'] as String?,
       lastAt: DateTime.tryParse((last?['created_at'] ?? '') as String)?.toLocal(),
+      pendingKeys: ((j['e2e']?['pending'] ?? const []) as List<dynamic>)
+          .map((e) => KunciPending(
+                userId: '${e['user_id']}',
+                publicKey: (e['public_key'] ?? '') as String,
+              ))
+          .toList(),
       room: ChatRoom(
         id: '${j['id']}',
-        name: (j['name'] ?? '') as String,
+        // Chat pribadi: judulnya nama lawan bicara, bukan "Chat Pribadi".
+        name: (j['peer_name'] ?? j['name'] ?? '') as String,
         category: category,
+        e2eReady: j['e2e']?['ready'] == true,
         lastMessage: (last?['text'] ?? j['description'] ?? '') as String,
         lastTime: _shortTime(last?['created_at'] as String?),
         unreadCount: 0,
@@ -359,8 +489,6 @@ class ApiClient {
             : iconForRoomName(j['name'] ?? ''),
         color: colorForCategory(category),
         inviteCode: (j['invite_code'] ?? '') as String,
-        keySalt: (j['key_salt'] ?? '') as String,
-        peerPublicKey: (j['peer_public_key'] ?? '') as String,
         allowGuest: j['allow_guest'] == true,
       ),
     );
@@ -429,6 +557,10 @@ class ApiClient {
         case 'POST':
           res = await _client
               .post(uri, headers: headers, body: jsonEncode(body ?? {}))
+              .timeout(_timeout);
+        case 'PUT':
+          res = await _client
+              .put(uri, headers: headers, body: jsonEncode(body ?? {}))
               .timeout(_timeout);
         case 'PATCH':
           res = await _client

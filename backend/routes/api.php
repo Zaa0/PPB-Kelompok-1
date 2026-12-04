@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\KeyController;
 use App\Http\Controllers\Api\MemberController;
 use App\Http\Controllers\Api\MessageController;
 use App\Http\Controllers\Api\RoomController;
@@ -16,6 +17,13 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/me', [AuthController::class, 'me']);
     Route::patch('/me', [AuthController::class, 'updateAlias']);
     Route::post('/logout', [AuthController::class, 'logout']);
+
+    // Enkripsi end-to-end: identitas akun & amplop kunci room.
+    Route::get('/me/keys', [KeyController::class, 'identitasSaya']);
+    Route::put('/me/keys', [KeyController::class, 'daftarkanIdentitas']);
+    Route::get('/rooms/{room}/keys', [KeyController::class, 'kunciRoom']);
+    Route::post('/rooms/{room}/keys/init', [KeyController::class, 'mulai']);
+    Route::post('/rooms/{room}/keys/{user}', [KeyController::class, 'beri']);
 
     // Chat pribadi: cari mahasiswa lewat NIM lalu mulai/buka percakapan.
     Route::get('/users/by-nim/{nim}', [AuthController::class, 'findByNim']);

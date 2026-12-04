@@ -14,13 +14,40 @@ class RoomResource extends JsonResource
     {
         $user = $request->user();
 
-        // Chat pribadi: kirim kunci publik lawan bicara supaya HP bisa
-        // menurunkan kunci room via ECDH (server hanya menyimpan kunci
-        // publik, tidak pernah punya kunci privat).
-        $peerPublicKey = null;
+        // Chat pribadi: nama lawan bicara jadi judul room di daftar chat.
+        $peerName = null;
         if ($this->category === 'pribadi') {
             $peer = $this->members->firstWhere('id', '!=', $user?->id);
-            $peerPublicKey = $peer?->public_key;
+            $peerName = $peer?->alias ?? $peer?->name;
+        }
+
+        // Enkripsi end-to-end. Room "siap" begitu ada amplop kunci (dibuat
+        // anggota pertama di perangkatnya). "pending" = anggota (atau tamu
+        // yang boleh masuk) yang sudah punya kunci publik tapi belum menerima
+        // amplop; anggota yang sudah memegang kunci menyegelnya untuk mereka.
+        $punyaAmplop = $this->keys->whereNotNull('envelope');
+        $tersegel = $punyaAmplop->pluck('user_id')->all();
+        $siap = $tersegel !== [];
+        $sayaPunya = in_array($user?->id, $tersegel);
+        $pending = [];
+        if (! $siap || $sayaPunya) {
+            $tunggu = [];
+            foreach ($this->members as $m) {
+                if ($m->public_key && ! in_array($m->id, $tersegel)) {
+                    $tunggu[$m->id] = $m->public_key;
+                }
+            }
+            // Tamu yang minta kunci room terbuka (bukan anggota).
+            foreach ($this->keys as $k) {
+                if ($k->envelope === null && $k->user?->public_key) {
+                    $tunggu[$k->user_id] = $k->user->public_key;
+                }
+            }
+            foreach ($tunggu as $uid => $pub) {
+                if ($uid !== $user?->id) {
+                    $pending[] = ['user_id' => $uid, 'public_key' => $pub];
+                }
+            }
         }
 
         return [
@@ -29,10 +56,14 @@ class RoomResource extends JsonResource
             'category' => $this->category,
             'description' => $this->description,
             'invite_code' => $this->invite_code,
-            'key_salt' => $this->key_salt,
             'allow_guest' => $this->allow_guest,
             'created_by' => $this->created_by,
-            'peer_public_key' => $peerPublicKey,
+            'peer_name' => $peerName,
+            'e2e' => [
+                'ready' => $siap,
+                'has_key' => $sayaPunya,
+                'pending' => $pending,
+            ],
             'member_count' => $this->members_count ?? $this->members()->count(),
             'members' => $this->members->pluck('id'),
             'is_member' => $user !== null && $this->members->contains('id', $user->id),

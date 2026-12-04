@@ -4,7 +4,9 @@ namespace Database\Seeders;
 
 use App\Models\Message;
 use App\Models\Room;
+use App\Models\RoomKey;
 use App\Models\User;
+use App\Support\E2e;
 use Illuminate\Database\Seeder;
 
 class DatabaseSeeder extends Seeder
@@ -49,6 +51,19 @@ class DatabaseSeeder extends Seeder
             ]);
         }
         $semuaUser = array_values($users);
+
+        // ── Kunci enkripsi tiap akun demo ──
+        // Sama seperti saat user pertama kali login: kunci dibuat di
+        // "perangkat", kunci publik didaftarkan ke server, dan cadangan kunci
+        // privatnya disimpan terenkripsi dengan password (password123).
+        foreach ($semuaUser as $u) {
+            $priv = E2e::acak(32);
+            $salt = E2e::acak(16);
+            $u->public_key = base64_encode(E2e::publikDariPriv($priv));
+            $u->enc_priv = E2e::bungkusIdentitas($priv, 'password123', $salt);
+            $u->enc_salt = base64_encode($salt);
+            $u->save();
+        }
         $budi = $users['budi@sampel.ac.id'];
         $sari = $users['sari@sampel.ac.id'];
         $rina = $users['rina@sampel.ac.id'];
@@ -84,6 +99,17 @@ class DatabaseSeeder extends Seeder
                 $room->members()->attach($u->id);
             }
 
+            // Kunci room dibuat acak lalu disegel untuk tiap anggotanya -
+            // persis langkah pertama yang dilakukan aplikasi di perangkat.
+            $kunci = E2e::acak(32);
+            RoomKey::insert(array_map(fn ($u) => [
+                'room_id' => $room->id,
+                'user_id' => $u->id,
+                'envelope' => E2e::segelKunci($kunci, base64_decode($u->public_key), E2e::aadAmplop($room->id, $u->id)),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ], $semuaUser));
+
             // ── Isi chat contoh per kategori (sama seperti versi mock) ──
             $teks = match ($kategori) {
                 'matkul' => [
@@ -114,7 +140,8 @@ class DatabaseSeeder extends Seeder
                 Message::create([
                     'room_id' => $room->id,
                     'sender_id' => $pengirim->id,
-                    'text' => $isi,
+                    // Tersimpan terenkripsi, sama seperti pesan dari aplikasi.
+                    'text' => E2e::enkripPesan($isi, $kunci),
                     'created_at' => \Illuminate\Support\Carbon::today()->setTimeFromTimeString($jam),
                     'updated_at' => \Illuminate\Support\Carbon::today()->setTimeFromTimeString($jam),
                 ]);
