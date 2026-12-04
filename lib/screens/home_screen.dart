@@ -2,10 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import 'package:file_picker/file_picker.dart';
+
 import '../data/api_client.dart';
 import '../theme/chat_theme.dart';
 import '../models/app_data.dart';
 import '../state/app_state.dart';
+import '../widgets/profil_kartu.dart';
 import 'chat_room_screen.dart';
 import 'settings_screen.dart';
 import 'welcome_screen.dart';
@@ -878,11 +881,49 @@ class _HomeScreenState extends State<HomeScreen>
       itemBuilder: (context, i) => _RoomCard(
         room: rooms[i],
         unread: app.unreadFor(rooms[i].id),
+        dipin: app.dipin(rooms[i].id),
         isGuest: widget.isGuest,
         selected: _isWide && _selectedRoom?.id == rooms[i].id,
         onTap: () => _openRoom(rooms[i]),
       ),
     );
+  }
+
+  bool _unggahFoto = false;
+
+  // Pilih gambar dari galeri lalu unggah sebagai foto profil.
+  Future<void> _gantiFotoProfil(AppState app) async {
+    List<PlatformFile> files;
+    try {
+      files = await FilePicker.pickFiles(type: FileType.image);
+    } catch (_) {
+      return; // pemilih file dibatalkan / tidak tersedia
+    }
+    if (files.isEmpty || !mounted) return;
+    final f = files.first;
+    final bytes = await f.readAsBytes();
+    if (!mounted) return;
+    if (bytes.length > 5 * 1024 * 1024) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ukuran foto maksimal 5 MB')),
+      );
+      return;
+    }
+    setState(() => _unggahFoto = true);
+    try {
+      await app.unggahAvatar(bytes, f.name);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Foto profil diperbarui')),
+        );
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _unggahFoto = false);
+    }
   }
 
   Widget _buildProfileBody(AppState app) {
@@ -909,29 +950,48 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
                 child: Column(
                   children: [
-                    Container(
-                      width: 72,
-                      height: 72,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.4),
-                          width: 2,
-                        ),
-                      ),
-                      child: Center(
-                        child: Text(
-                          app.displayName.isNotEmpty
-                              ? app.displayName[0].toUpperCase()
-                              : 'G',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 30,
+                    // Foto profil (kalau sudah diunggah), dengan tombol kamera
+                    // kecil untuk menggantinya.
+                    Stack(
+                      alignment: Alignment.bottomRight,
+                      children: [
+                        Container(
+                          width: 76,
+                          height: 76,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.2),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.4),
+                              width: 2,
+                            ),
+                          ),
+                          child: Center(
+                            child: AvatarProfil(
+                              name: app.displayName,
+                              url: app.avatarUrl,
+                              radius: 36,
+                              warna: Colors.white,
+                            ),
                           ),
                         ),
-                      ),
+                        if (!app.isGuest)
+                          IconButton(
+                            tooltip: 'Ganti foto profil',
+                            onPressed: _unggahFoto ? null : () => _gantiFotoProfil(app),
+                            icon: Icon(
+                              _unggahFoto
+                                  ? Icons.hourglass_top_rounded
+                                  : Icons.photo_camera_rounded,
+                              size: 16,
+                            ),
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: const Color(0xFF1E3A8A),
+                              padding: const EdgeInsets.all(6),
+                            ),
+                          ),
+                      ],
                     ),
                     const SizedBox(height: 12),
                     Column(
@@ -1337,6 +1397,7 @@ class _RoomCard extends StatelessWidget {
   final int unread;
   final bool isGuest;
   final bool selected;
+  final bool dipin; // chat di-pin pengguna
   final VoidCallback onTap;
 
   const _RoomCard({
@@ -1344,6 +1405,7 @@ class _RoomCard extends StatelessWidget {
     required this.unread,
     required this.isGuest,
     required this.selected,
+    this.dipin = false,
     required this.onTap,
   });
 
@@ -1389,13 +1451,29 @@ class _RoomCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    room.name,
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
-                      color: Theme.of(context).colorScheme.onSurface,
-                    ),
+                  Row(
+                    children: [
+                      if (dipin) ...[
+                        Icon(
+                          Icons.push_pin_rounded,
+                          size: 14,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Expanded(
+                        child: Text(
+                          room.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color: Theme.of(context).colorScheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 3),
                   Text(

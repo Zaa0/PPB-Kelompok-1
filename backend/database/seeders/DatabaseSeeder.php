@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Message;
 use App\Models\Room;
+use App\Models\RoomEvent;
 use App\Models\RoomKey;
 use App\Models\User;
 use App\Support\E2e;
@@ -136,15 +137,45 @@ class DatabaseSeeder extends Seeder
                 ],
             };
 
-            foreach ($teks as [$pengirim, $isi, $jam]) {
-                Message::create([
+            // Contoh acara & pengumuman yang di-pin (hanya di room mata kuliah).
+            if ($kategori === 'matkul') {
+                RoomEvent::create([
+                    'room_id' => $room->id,
+                    'title' => 'Kuliah pengganti ' . $name,
+                    'description' => 'Link Zoom dibagikan di grup ini sebelum acara dimulai.',
+                    'starts_at' => now()->addDays(2)->setTime(19, 0),
+                    'place' => 'Zoom',
+                    'created_by' => $pembuat->id,
+                ]);
+                RoomEvent::create([
+                    'room_id' => $room->id,
+                    'title' => 'Pengumpulan tugas ' . $name,
+                    'description' => 'Dikumpulkan lewat LMS sebelum jam tutup.',
+                    'starts_at' => now()->addDays(5)->setTime(23, 59),
+                    'place' => 'LMS',
+                    'created_by' => $pembuat->id,
+                ]);
+            }
+
+            $pertama = null;
+            foreach ($teks as $i => [$pengirim, $isi, $jam]) {
+                $pesan = Message::create([
                     'room_id' => $room->id,
                     'sender_id' => $pengirim->id,
+                    // Pesan ketiga contoh "balas" pesan pertama.
+                    'reply_to_id' => $i === 2 && $pertama !== null ? $pertama->id : null,
                     // Tersimpan terenkripsi, sama seperti pesan dari aplikasi.
                     'text' => E2e::enkripPesan($isi, $kunci),
                     'created_at' => \Illuminate\Support\Carbon::today()->setTimeFromTimeString($jam),
                     'updated_at' => \Illuminate\Support\Carbon::today()->setTimeFromTimeString($jam),
                 ]);
+                $pertama ??= $pesan;
+            }
+
+            // Pengumuman: pesan terakhir room mata kuliah di-pin admin.
+            if ($kategori === 'matkul') {
+                $room->pinned_message_id = $pertama?->id;
+                $room->save();
             }
         }
     }

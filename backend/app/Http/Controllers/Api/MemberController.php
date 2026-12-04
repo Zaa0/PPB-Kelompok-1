@@ -18,13 +18,14 @@ class MemberController extends Controller
 
         $members = $room->members()
             ->orderBy('users.name')
-            ->get(['users.id', 'users.name', 'users.alias', 'users.nim', 'users.is_guest']);
+            ->get(['users.id', 'users.name', 'users.alias', 'users.nim', 'users.is_guest', 'users.avatar_path']);
 
         return response()->json(['members' => $members->map(fn ($m) => [
             'id' => $m->id,
             'name' => $m->alias ?? $m->name, // nama tampil
             'real_name' => $m->name,
             'nim' => $m->nim,
+            'avatar_url' => $m->avatar_path ? '/attachments/' . $m->avatar_path : null,
             'is_guest' => $m->is_guest,
             'is_admin' => $m->id === $room->created_by,
         ])]);

@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
-#[Fillable(['name', 'description', 'category', 'invite_code', 'allow_guest', 'created_by'])]
+#[Fillable(['name', 'description', 'category', 'invite_code', 'allow_guest', 'created_by', 'pinned_message_id'])]
 class Room extends Model
 {
     protected function casts(): array
@@ -38,6 +38,18 @@ class Room extends Model
     public function keys(): HasMany
     {
         return $this->hasMany(RoomKey::class);
+    }
+
+    // Pengumuman yang di-pin admin (satu per room).
+    public function pinnedMessage(): BelongsTo
+    {
+        return $this->belongsTo(Message::class, 'pinned_message_id');
+    }
+
+    // Acara / jadwal room.
+    public function events(): HasMany
+    {
+        return $this->hasMany(RoomEvent::class);
     }
 
     // Pesan terakhir, buat preview di daftar room.

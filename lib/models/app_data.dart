@@ -73,6 +73,8 @@ class ChatRoom {
   final List<String> memberIds; // id user anggota room
   final String createdById; // id pembuat room = admin
   final String inviteCode; // kode undangan unik per room
+  final String description; // deskripsi room (kosong kalau tidak ada)
+  final ChatMessage? pinned; // pengumuman yang di-pin admin
   final bool e2eReady; // room sudah terenkripsi end-to-end (menurut server)
   final bool allowGuest; // true = guest boleh kirim pesan
   final IconData icon;
@@ -90,6 +92,8 @@ class ChatRoom {
     this.icon = Icons.book_outlined,
     this.color = const Color(0xFF3B82F6),
     this.inviteCode = '',
+    this.description = '',
+    this.pinned,
     this.e2eReady = false,
     this.allowGuest = false,
   });
@@ -105,6 +109,9 @@ class ChatRoom {
     List<String>? memberIds,
     String? createdById,
     String? inviteCode,
+    String? description,
+    ChatMessage? pinned,
+    bool lepasPin = false,
     bool? e2eReady,
     bool? allowGuest,
   }) {
@@ -120,6 +127,8 @@ class ChatRoom {
       icon: icon,
       color: color,
       inviteCode: inviteCode ?? this.inviteCode,
+      description: description ?? this.description,
+      pinned: lepasPin ? null : (pinned ?? this.pinned),
       e2eReady: e2eReady ?? this.e2eReady,
       allowGuest: allowGuest ?? this.allowGuest,
     );
@@ -135,6 +144,7 @@ class ChatRoom {
     'memberIds': memberIds,
     'createdById': createdById,
     'inviteCode': inviteCode,
+    'description': description,
     'e2eReady': e2eReady,
     'allowGuest': allowGuest,
   };
@@ -153,6 +163,7 @@ class ChatRoom {
           .toList(),
       createdById: (json['createdById'] ?? '') as String,
       inviteCode: (json['inviteCode'] ?? '') as String,
+      description: (json['description'] ?? '') as String,
       e2eReady: (json['e2eReady'] ?? false) as bool,
       allowGuest: (json['allowGuest'] ?? false) as bool,
       icon: iconForCategory(category),
@@ -176,6 +187,12 @@ class ChatMessage {
   final int? attachmentSize; // ukuran file (byte) untuk kartu lampiran
   // true = pesan masih lokal (dikirim saat offline, belum terkonfirmasi server).
   final bool pending;
+  // Pesan yang dibalas (kutipan di atas bubble).
+  final ChatReply? replyTo;
+  final bool edited; // pernah diedit pengirimnya
+  final bool isDeleted; // dihapus untuk semua orang
+  final String? senderAvatar; // URL foto profil pengirim
+  final DateTime? updatedAt; // jam server terakhir pesan berubah
 
   const ChatMessage({
     required this.id,
@@ -188,6 +205,11 @@ class ChatMessage {
     this.attachmentIsImage = false,
     this.attachmentSize,
     this.pending = false,
+    this.replyTo,
+    this.edited = false,
+    this.isDeleted = false,
+    this.senderAvatar,
+    this.updatedAt,
   });
 
   String get senderInitial =>
@@ -202,8 +224,25 @@ class ChatMessage {
 
   bool isSentBy(String userId) => senderId == userId;
 
+  // Kutipan pesan ini (dipakai saat pesan ini dibalas).
+  ChatReply get kutipan => ChatReply(
+        id: id,
+        senderId: senderId,
+        senderName: senderName,
+        text: text,
+        isDeleted: isDeleted,
+        attachmentName: attachmentName,
+        attachmentIsImage: attachmentIsImage,
+      );
+
   // Salin dengan teks terbaca (hasil dekripsi E2E di perangkat).
-  ChatMessage copyWith({String? text}) => ChatMessage(
+  ChatMessage copyWith({
+    String? text,
+    ChatReply? replyTo,
+    bool? edited,
+    bool? isDeleted,
+    String? senderAvatar,
+  }) => ChatMessage(
     id: id,
     senderId: senderId,
     senderName: senderName,
@@ -214,6 +253,11 @@ class ChatMessage {
     attachmentIsImage: attachmentIsImage,
     attachmentSize: attachmentSize,
     pending: pending,
+    replyTo: replyTo ?? this.replyTo,
+    edited: edited ?? this.edited,
+    isDeleted: isDeleted ?? this.isDeleted,
+    senderAvatar: senderAvatar ?? this.senderAvatar,
+    updatedAt: updatedAt,
   );
 
   Map<String, dynamic> toJson() => {
@@ -227,6 +271,8 @@ class ChatMessage {
     'attachmentIsImage': attachmentIsImage,
     'attachmentSize': attachmentSize,
     'pending': pending,
+    'edited': edited,
+    'isDeleted': isDeleted,
   };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
@@ -244,7 +290,61 @@ class ChatMessage {
         ? null
         : (json['attachmentSize'] as num).toInt(),
     pending: (json['pending'] ?? false) as bool,
+    edited: (json['edited'] ?? false) as bool,
+    isDeleted: (json['isDeleted'] ?? false) as bool,
   );
+}
+
+// Kutipan pesan yang dibalas.
+class ChatReply {
+  final String id;
+  final String senderId;
+  final String senderName;
+  final String text; // sudah terdekripsi di perangkat ('' kalau aslinya dihapus)
+  final bool isDeleted;
+  final String? attachmentName; // aslinya lampiran
+  final bool attachmentIsImage;
+
+  const ChatReply({
+    required this.id,
+    required this.senderId,
+    required this.senderName,
+    required this.text,
+    this.isDeleted = false,
+    this.attachmentName,
+    this.attachmentIsImage = false,
+  });
+
+  // Teks singkat untuk kutipan: isi pesan, atau jenis lampirannya.
+  String get ringkas {
+    if (isDeleted) return 'Pesan dihapus';
+    if (text.trim().isNotEmpty) return text.trim();
+    if (attachmentName != null) {
+      return attachmentIsImage ? 'Foto' : attachmentName!;
+    }
+    return 'Lampiran';
+  }
+}
+
+// Acara / jadwal room (kuliah pengganti, zoom, rapat, dll).
+class RoomAcara {
+  final String id;
+  final String roomId;
+  final String title;
+  final String description;
+  final DateTime startsAt;
+  final String place;
+  final String createdById;
+
+  const RoomAcara({
+    required this.id,
+    required this.roomId,
+    required this.title,
+    required this.description,
+    required this.startsAt,
+    required this.place,
+    required this.createdById,
+  });
 }
 
 // Anggota room (dari API saat online, atau contoh saat offline).
@@ -255,6 +355,7 @@ class RoomMember {
   final String? nim;
   final bool isAdmin;
   final bool isGuest;
+  final String? avatarUrl; // foto profil (kosong = belum pasang)
 
   const RoomMember({
     required this.id,
@@ -263,6 +364,7 @@ class RoomMember {
     this.nim,
     this.isAdmin = false,
     this.isGuest = false,
+    this.avatarUrl,
   });
 }
 

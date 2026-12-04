@@ -26,6 +26,7 @@ class AuthResult {
   final String? nim;
   final String? email;
   final bool isGuest;
+  final String? avatarUrl; // URL foto profil
 
   const AuthResult({
     required this.token,
@@ -35,6 +36,7 @@ class AuthResult {
     required this.nim,
     required this.email,
     required this.isGuest,
+    this.avatarUrl,
   });
 }
 
@@ -65,6 +67,7 @@ class ApiRoom {
   // Enkripsi end-to-end: anggota yang sudah punya kunci publik tapi masih
   // menunggu amplop kunci room (harus disegel oleh yang sudah memegang kunci).
   final List<KunciPending> pendingKeys;
+  final ChatMessage? pinned; // pengumuman yang di-pin admin
 
   const ApiRoom({
     required this.room,
@@ -74,6 +77,7 @@ class ApiRoom {
     this.lastSenderName,
     this.lastAt,
     this.pendingKeys = const [],
+    this.pinned,
   });
 }
 
@@ -92,6 +96,14 @@ class IdentitasServer {
   final String? encSalt;
 
   const IdentitasServer({this.publicKey, this.encPriv, this.encSalt});
+}
+
+// Hasil sinkron pesan: [baru] = pesan baru sejak id terakhir, [ubah] =
+// pesan lama yang berubah (diedit / dihapus untuk semua orang).
+class PesanSinkron {
+  final List<ChatMessage> baru;
+  final List<ChatMessage> ubah;
+  const PesanSinkron({required this.baru, this.ubah = const []});
 }
 
 // Status kunci sebuah room untuk user sekarang.
@@ -171,7 +183,38 @@ class ApiClient {
       nim: user['nim'] as String?,
       email: user['email'] as String?,
       isGuest: user['is_guest'] == true,
+      avatarUrl: _urlLampiran(user['avatar_url'] as String?),
     );
+  }
+
+  // ── Foto profil ──
+
+  Future<String?> unggahAvatar(String token, Uint8List bytes, String nama) async {
+    final uri = Uri.parse('$_base/me/avatar');
+    final req = http.MultipartRequest('POST', uri)
+      ..headers['Authorization'] = 'Bearer $token'
+      ..headers['Accept'] = 'application/json'
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: nama));
+    final http.Response res;
+    try {
+      res = await http.Response.fromStream(await req.send().timeout(_timeout));
+    } catch (_) {
+      throw ApiException('Tidak bisa terhubung ke server. Pastikan backend sudah jalan.');
+    }
+    if (res.statusCode >= 400) {
+      String message = 'Gagal mengunggah foto (kode ${res.statusCode})';
+      try {
+        final j = jsonDecode(res.body);
+        if (j is Map && j['message'] != null) message = j['message'].toString();
+      } catch (_) {}
+      throw ApiException(message, res.statusCode);
+    }
+    final user = (jsonDecode(res.body) as Map<String, dynamic>)['user'] as Map<String, dynamic>;
+    return _urlLampiran(user['avatar_url'] as String?);
+  }
+
+  Future<void> hapusAvatar(String token) async {
+    await _call('DELETE', 'me/avatar', token: token);
   }
 
   // Ubah NAMA TAMPIL (alias); nama asli & NIM tetap.
@@ -349,11 +392,49 @@ class ApiClient {
 
   // ── Chat ──
 
-  Future<List<ChatMessage>> fetchMessages(String token, String roomId, {int? after}) async {
-    final path = after == null ? 'rooms/$roomId/messages' : 'rooms/$roomId/messages?after=$after';
+  // [after] = ambil pesan yang id-nya lebih besar (polling).
+  // [since] = sekaligus ambil pesan LAMA yang berubah sejak unix time itu
+  // (diedit / dihapus), supaya perangkat lain ikut mendapat perubahannya.
+  Future<PesanSinkron> syncMessages(
+    String token,
+    String roomId, {
+    int? after,
+    int? since,
+  }) async {
+    final q = <String>[
+      if (after != null) 'after=$after',
+      if (after != null && since != null) 'since=$since',
+    ];
+    final path = q.isEmpty
+        ? 'rooms/$roomId/messages'
+        : 'rooms/$roomId/messages?${q.join('&')}';
     final data = await _call('GET', path, token: token);
-    final list = (data as Map<String, dynamic>)['messages'] as List<dynamic>;
-    return list.map((j) => _messageFrom(j as Map<String, dynamic>)).toList();
+    final map = data as Map<String, dynamic>;
+    return PesanSinkron(
+      baru: (map['messages'] as List<dynamic>)
+          .map((j) => _messageFrom(j as Map<String, dynamic>))
+          .toList(),
+      ubah: ((map['changes'] ?? const []) as List<dynamic>)
+          .map((j) => _messageFrom(j as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+
+  Future<List<ChatMessage>> fetchMessages(String token, String roomId, {int? after}) async {
+    return (await syncMessages(token, roomId, after: after)).baru;
+  }
+
+  // Edit isi pesan sendiri (teks sudah terenkripsi oleh pengirim perangkat).
+  Future<ChatMessage> editMessage(String token, String messageId, String text) async {
+    final data = await _call('PATCH', 'messages/$messageId', token: token, body: {'text': text});
+    return _messageFrom((data as Map<String, dynamic>)['message'] as Map<String, dynamic>);
+  }
+
+  // Pasang / lepas pin pengumuman (admin room). Return id pesan yang dipin
+  // sekarang, atau null kalau lepas.
+  Future<int?> pinPesan(String token, String roomId, String messageId) async {
+    final data = await _call('POST', 'rooms/$roomId/messages/$messageId/pin', token: token);
+    return (data as Map<String, dynamic>)['pinned_message_id'] as int?;
   }
 
   Future<ChatMessage> sendMessage(
@@ -362,6 +443,7 @@ class ApiClient {
     String text, {
     Uint8List? fileBytes,
     String? fileName,
+    int? replyToId, // id pesan yang dibalas
   }) async {
     if (fileBytes != null) {
       // Multipart untuk lampiran (foto/dokumen).
@@ -377,6 +459,7 @@ class ApiClient {
             filename: fileName ?? 'lampiran',
           ),
         );
+      if (replyToId != null) req.fields['reply_to_id'] = '$replyToId';
       http.Response res;
       try {
         final streamed = await req.send().timeout(_timeout);
@@ -411,13 +494,42 @@ class ApiClient {
       'POST',
       'rooms/$roomId/messages',
       token: token,
-      body: {'text': text},
+      body: {'text': text, 'reply_to_id': ?replyToId},
     );
     return _messageFrom((data as Map<String, dynamic>)['message'] as Map<String, dynamic>);
   }
 
   Future<void> deleteMessage(String token, String messageId) async {
     await _call('DELETE', 'messages/$messageId', token: token);
+  }
+
+  // ── Acara / jadwal room ──
+
+  Future<List<RoomAcara>> fetchAcara(String token, String roomId) async {
+    final data = await _call('GET', 'rooms/$roomId/events', token: token);
+    final list = (data as Map<String, dynamic>)['events'] as List<dynamic>;
+    return list.map((j) => _acaraFrom(j as Map<String, dynamic>)).toList();
+  }
+
+  Future<RoomAcara> tambahAcara(
+    String token,
+    String roomId, {
+    required String title,
+    required DateTime startsAt,
+    String description = '',
+    String place = '',
+  }) async {
+    final data = await _call('POST', 'rooms/$roomId/events', token: token, body: {
+      'title': title,
+      'description': description,
+      'starts_at': startsAt.toIso8601String(),
+      'place': place,
+    });
+    return _acaraFrom((data as Map<String, dynamic>)['event'] as Map<String, dynamic>);
+  }
+
+  Future<void> hapusAcara(String token, String acaraId) async {
+    await _call('DELETE', 'events/$acaraId', token: token);
   }
 
   // ── Member ──
@@ -433,6 +545,7 @@ class ApiClient {
               nim: j['nim'] as String?,
               isAdmin: j['is_admin'] == true,
               isGuest: j['is_guest'] == true,
+              avatarUrl: _urlLampiran(j['avatar_url'] as String?),
             ))
         .toList();
   }
@@ -490,9 +603,27 @@ class ApiClient {
         color: colorForCategory(category),
         inviteCode: (j['invite_code'] ?? '') as String,
         allowGuest: j['allow_guest'] == true,
+        description: (j['description'] ?? '') as String,
+        pinned: j['pinned_message'] == null
+            ? null
+            : _messageFrom(j['pinned_message'] as Map<String, dynamic>),
       ),
+      pinned: j['pinned_message'] == null
+          ? null
+          : _messageFrom(j['pinned_message'] as Map<String, dynamic>),
     );
   }
+
+  RoomAcara _acaraFrom(Map<String, dynamic> j) => RoomAcara(
+        id: '${j['id']}',
+        roomId: '${j['room_id']}',
+        title: (j['title'] ?? '') as String,
+        description: (j['description'] ?? '') as String,
+        startsAt: DateTime.tryParse((j['starts_at'] ?? '') as String)?.toLocal() ??
+            DateTime.now(),
+        place: (j['place'] ?? '') as String,
+        createdById: '${j['created_by'] ?? ''}',
+      );
 
   ChatMessage _messageFrom(Map<String, dynamic> j) {
     final url = _urlLampiran(j['attachment_url'] as String?);
@@ -520,8 +651,23 @@ class ApiClient {
       createdAt:
           DateTime.tryParse((j['created_at'] ?? '') as String)?.toLocal() ??
               DateTime.now(),
+      edited: j['edited'] == true,
+      isDeleted: j['is_deleted'] == true,
+      senderAvatar: _urlLampiran(j['sender_avatar'] as String?),
+      updatedAt: DateTime.tryParse((j['updated_at'] ?? '') as String)?.toLocal(),
+      replyTo: j['reply_to'] == null ? null : _replyFrom(j['reply_to'] as Map<String, dynamic>),
     );
   }
+
+  ChatReply _replyFrom(Map<String, dynamic> j) => ChatReply(
+        id: '${j['id']}',
+        senderId: '${j['sender_id'] ?? ''}',
+        senderName: (j['sender_name'] ?? 'Guest') as String,
+        text: (j['text'] ?? '') as String,
+        isDeleted: j['is_deleted'] == true,
+        attachmentName: j['attachment_name'] as String?,
+        attachmentIsImage: j['is_image'] == true,
+      );
 
   // Ubah path lampiran relatif jadi URL penuh ke server.
   String? _urlLampiran(String? path) {

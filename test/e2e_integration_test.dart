@@ -197,6 +197,55 @@ void main() {
     expect(dmDiServer.single.text, startsWith('enc:v1:'));
     expect(dmDiServer.single.text, isNot(contains('perpus')));
 
+    // ── Balas pesan ──
+    await a.loadMessages(_room(a, buatanA.id));
+    final asli = a.messagesFor(_room(a, buatanA.id)).first;
+    expect(await a.sendMessage(_room(a, buatanA.id), 'siap, aku catat ya', replyTo: asli), isTrue);
+    expect(a.messagesFor(_room(a, buatanA.id)).last.replyTo?.ringkas, 'materi rahasia jangan disebar');
+
+    await b.loadMessages(_room(b, buatanA.id));
+    expect(b.messagesFor(_room(b, buatanA.id)).last.replyTo?.ringkas, 'materi rahasia jangan disebar',
+        reason: 'perangkat lain membaca kutipan balasan (sandinya dibuka di perangkat)');
+
+    // ── Edit pesan: perangkat lain tahu lewat polling ──
+    final milikB = b.messagesFor(_room(b, buatanA.id)).firstWhere((m) => m.text == 'siap, makasih infonya');
+    expect(await b.editMessage(_room(b, buatanA.id), milikB, 'sudah aku kerjakan'), isTrue);
+    a.startPolling(_room(a, buatanA.id));
+    var terlihat = false;
+    for (var i = 0; i < 20 && !terlihat; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      terlihat = a.messagesFor(_room(a, buatanA.id)).any((m) => m.text == 'sudah aku kerjakan' && m.edited);
+    }
+    a.stopPolling();
+    expect(terlihat, isTrue, reason: 'hasil edit sampai ke perangkat lain tanpa buka ulang chat');
+
+    // ── Hapus untuk semua orang ──
+    expect(await b.deleteMessage(_room(b, buatanA.id), milikB), isTrue);
+    expect(b.messagesFor(_room(b, buatanA.id)).firstWhere((m) => m.id == milikB.id).isDeleted, isTrue);
+    a.startPolling(_room(a, buatanA.id));
+    var terhapus = false;
+    for (var i = 0; i < 20 && !terhapus; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      terhapus = a.messagesFor(_room(a, buatanA.id)).any((m) => m.id == milikB.id && m.isDeleted);
+    }
+    a.stopPolling();
+    expect(terhapus, isTrue);
+
+    // ── Pin pengumuman (admin) & acara ──
+    expect(await a.pinPesan(_room(a, buatanA.id), asli), isTrue);
+    await b.refreshRooms(silent: true);
+    expect(b.rooms.firstWhere((r) => r.id == buatanA.id).pinned?.id, asli.id, reason: 'pin terlihat anggota lain');
+    expect(await b.pinPesan(_room(b, buatanA.id), asli), isFalse, reason: 'bukan admin');
+
+    expect(
+      await a.tambahAcara(_room(a, buatanA.id),
+          title: 'Kuliah pengganti', startsAt: DateTime.now().add(const Duration(days: 1)), place: 'Zoom'),
+      isTrue,
+    );
+    await b.muatAcara(_room(b, buatanA.id));
+    expect(b.acaraFor(buatanA.id).single.title, 'Kuliah pengganti');
+    expect(await a.hapusAcara(_room(a, buatanA.id), a.acaraFor(buatanA.id).single), isTrue);
+
     // ── Logout lalu akun lain di perangkat yang sama ──
     // Pesan & kunci milik akun sebelumnya tidak boleh terbawa.
     await a2.logout();

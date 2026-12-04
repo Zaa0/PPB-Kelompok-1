@@ -16,6 +16,9 @@ import '../services/voice_recorder.dart';
 import '../utils/attachment_kind.dart';
 import '../widgets/attachment_card.dart';
 import '../widgets/voice_note.dart';
+import '../widgets/profil_kartu.dart';
+import '../widgets/teks_kaya.dart';
+import 'room_info_screen.dart';
 import 'attachment_preview_screen.dart';
 import 'attachment_viewer_screen.dart';
 import 'video_player_screen.dart';
@@ -53,6 +56,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   bool _merekam = false;
   int _rekamDetik = 0;
   Timer? _rekamTimer;
+  ChatMessage? _balas; // pesan yang sedang dibalas (quote di atas input)
 
   @override
   void initState() {
@@ -101,11 +105,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     setState(() => _sending = true);
     // Input hanya dikosongkan kalau benar-benar terkirim; kalau gagal, teks &
     // lampiran tetap ada supaya tinggal tekan kirim sekali lagi.
+    final dibalas = _balas;
     final sukses = await _app.sendMessage(
       widget.room,
       text,
       attachmentBytes: _attachmentBytes,
       attachmentName: _attachmentName,
+      replyTo: dibalas?.isDeleted == true ? null : dibalas,
     );
     if (!mounted) return;
     if (sukses) _msgCtrl.clear();
@@ -114,6 +120,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
       if (sukses) {
         _attachmentBytes = null;
         _attachmentName = null;
+        _balas = null;
       }
     });
     if (!sukses) {
@@ -298,6 +305,13 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   ),
                   onPressed: () => Navigator.pop(context),
                 ),
+              Expanded(
+                child: InkWell(
+                  // Tekan judul = buka info room (anggota, media, acara).
+                  onTap: _bukaInfo,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Row(
+                  children: [
               Container(
                 width: 40,
                 height: 40,
@@ -357,6 +371,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   ],
                 ),
               ),
+                  ],
+                ),
+                ),
+              ),
               PopupMenuButton<String>(
                 tooltip: 'Menu room',
                 icon: const Icon(Icons.more_vert, color: Colors.white),
@@ -364,7 +382,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   borderRadius: BorderRadius.circular(12),
                 ),
                 onSelected: (val) {
-                  if (val == 'Anggota') {
+                  if (val == 'Info') {
+                    _bukaInfo();
+                  } else if (val == 'Anggota') {
                     _memberSheet();
                   } else if (val == 'Keluar') {
                     if (widget.embedded) {
@@ -387,6 +407,10 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   }
                 },
                 itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: 'Info',
+                    child: Text('Info room'),
+                  ),
                   const PopupMenuItem(
                     value: 'Anggota',
                     child: Text('Lihat Anggota'),
@@ -463,6 +487,9 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
               ],
             ),
           ),
+        // Pengumuman yang di-pin admin: selalu terlihat di atas chat.
+        if (_roomIni(app).pinned case final pin?)
+          _PinBanner(pin: pin, onTap: _bukaInfo),
         // Messages
         Expanded(
           child: Center(
@@ -493,18 +520,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                   return Column(
                     children: [
                       if (showDate) const _DateDivider(date: 'Hari ini'),
-                      GestureDetector(
-                        onLongPress:
-                            (msg.isSentBy(app.userId) ||
-                                app.isAdmin(widget.room))
-                            ? () => _confirmHapus(msg)
-                            : null,
-                        child: _MessageBubble(
-                          message: msg,
-                          isMe: msg.isSentBy(app.userId),
-                          showHeader: mulaiGrup,
-                          showTime: akhirGrup,
-                        ),
+                      _MessageBubble(
+                        message: msg,
+                        isMe: msg.isSentBy(app.userId),
+                        showHeader: mulaiGrup,
+                        showTime: akhirGrup,
+                        // Tekan lama = menu pesan (balas, salin, edit, pin,
+                        // hapus). Tekan nama/foto = kartu profil pengirim.
+                        onLongPress: () => _menuPesan(msg, app),
+                        onProfil: () => _bukaProfilAnggota(msg, app),
                       ),
                     ],
                   );
@@ -517,14 +541,176 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
         if (app.canPostIn(widget.room) && app.menungguKunci(widget.room.id))
           _buildTungguKunciBar()
         else if (app.canPostIn(widget.room))
-          _buildInputBar()
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_balas != null)
+                BarBalas(
+                  reply: _balas!.kutipan,
+                  onBatal: () => setState(() => _balas = null),
+                  border: Theme.of(context).brightness == Brightness.dark
+                      ? UniTalkChatTheme.darkBorder
+                      : UniTalkChatTheme.lightBorder,
+                ),
+              _buildInputBar(),
+            ],
+          )
         else
           _buildGuestBar(),
       ],
     );
   }
 
-  // ── Admin: hapus pesan ──
+  // Room terbaru menurut state (pin pengumuman bisa berubah saat chat terbuka).
+  ChatRoom _roomIni(AppState app) => app.rooms.firstWhere(
+        (r) => r.id == widget.room.id,
+        orElse: () => widget.room,
+      );
+
+  void _bukaInfo() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RoomInfoScreen(room: _roomIni(context.read<AppState>())),
+      ),
+    );
+  }
+
+  void _bukaProfilAnggota(ChatMessage msg, AppState app) {
+    RoomMember? m;
+    for (final x in app.membersFor(widget.room)) {
+      if (x.id == msg.senderId) m = x;
+    }
+    tampilkanProfilKartu(
+      context,
+      name: m?.name ?? msg.senderName,
+      realName: m?.realName ?? '',
+      nim: m?.nim,
+      isAdmin: m?.isAdmin ?? false,
+      isGuest: m?.isGuest ?? false,
+      avatarUrl: m?.avatarUrl ?? msg.senderAvatar,
+      isMe: msg.isSentBy(app.userId),
+    );
+  }
+
+  // Tekan lama pada pesan: balas, salin, edit, pin, hapus.
+  void _menuPesan(ChatMessage msg, AppState app) {
+    final milikSaya = msg.isSentBy(app.userId);
+    final admin = app.isAdmin(widget.room);
+    final bisaKirim = app.canPostIn(widget.room) && !app.menungguKunci(widget.room.id);
+    final sudahPin = _roomIni(app).pinned?.id == msg.id;
+    final merah = Theme.of(context).colorScheme.error;
+
+    Widget item(IconData ikon, String label, VoidCallback aksi, {bool bahaya = false}) =>
+        ListTile(
+          leading: Icon(ikon, color: bahaya ? merah : null),
+          title: Text(label, style: TextStyle(color: bahaya ? merah : null)),
+          onTap: () {
+            Navigator.pop(context);
+            aksi();
+          },
+        );
+
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                child: Text(
+                  msg.isDeleted ? 'Pesan dihapus' : msg.text,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontStyle: FontStyle.italic,
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              if (bisaKirim && !msg.isDeleted)
+                item(Icons.reply_rounded, 'Balas', () {
+                  setState(() => _balas = msg);
+                }),
+              if (!msg.isDeleted && msg.text.trim().isNotEmpty)
+                item(Icons.copy_rounded, 'Salin teks', () {
+                  Clipboard.setData(ClipboardData(text: msg.text));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Teks disalin')),
+                  );
+                }),
+              if (milikSaya && !msg.isDeleted && !msg.pending)
+                item(Icons.edit_outlined, 'Edit pesan', () => _editPesan(msg)),
+              if (admin && !msg.isDeleted)
+                item(
+                  sudahPin ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+                  sudahPin ? 'Lepas pin pengumuman' : 'Pin sebagai pengumuman',
+                  () async {
+                    final ok = await app.pinPesan(widget.room, msg);
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(ok ? (sudahPin ? 'Pin dilepas' : 'Pesan dipin') : 'Gagal, coba lagi')),
+                    );
+                  },
+                ),
+              if (milikSaya || admin)
+                item(Icons.delete_outline_rounded, 'Hapus untuk semua orang', () => _confirmHapus(msg), bahaya: true),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _editPesan(ChatMessage msg) {
+    final ctrl = TextEditingController(text: msg.text);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit pesan'),
+        content: TextField(
+          controller: ctrl,
+          maxLines: null,
+          autofocus: true,
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+            hintText: 'Tulis ulang pesannya',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final baru = ctrl.text.trim();
+              Navigator.pop(ctx);
+              if (baru.isEmpty || baru == msg.text) return;
+              final ok = await _app.editMessage(widget.room, msg, baru);
+              if (!mounted) return;
+              if (!ok) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Gagal mengedit pesan, coba lagi')),
+                );
+              }
+            },
+            child: const Text('Simpan'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Hapus pesan (pengirim / admin) ──
   void _confirmHapus(ChatMessage msg) {
     showDialog(
       context: context,
@@ -591,12 +777,19 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                     ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      leading: CircleAvatar(
-                        child: Text(
-                          m.name.isNotEmpty ? m.name[0].toUpperCase() : '?',
-                        ),
-                      ),
+                      leading: AvatarProfil(name: m.name, url: m.avatarUrl, radius: 18),
                       title: Text(m.name),
+                      // Tekan anggota = kartu profil singkat.
+                      onTap: () => tampilkanProfilKartu(
+                        context,
+                        name: m.name,
+                        realName: m.realName,
+                        nim: m.nim,
+                        isAdmin: m.isAdmin,
+                        isGuest: m.isGuest,
+                        avatarUrl: m.avatarUrl,
+                        isMe: m.id == app.userId,
+                      ),
                       subtitle: m.isAdmin
                           ? const Text('Admin')
                           : (m.isGuest ? const Text('Guest') : null),
@@ -1007,6 +1200,52 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 }
 
+// Pengumuman yang di-pin admin: strip kecil di atas daftar pesan.
+class _PinBanner extends StatelessWidget {
+  final ChatMessage pin;
+  final VoidCallback onTap;
+
+  const _PinBanner({required this.pin, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final gelap = Theme.of(context).brightness == Brightness.dark;
+    final latar = gelap ? const Color(0xFF16233B) : const Color(0xFFEFF6FF);
+    return Material(
+      color: latar,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+          child: Row(
+            children: [
+              Icon(
+                Icons.push_pin_rounded,
+                size: 16,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '${pin.senderName}: ${pin.text}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+              ),
+              Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _DateDivider extends StatelessWidget {
   final String date;
   const _DateDivider({required this.date});
@@ -1061,12 +1300,63 @@ class _MessageBubble extends StatelessWidget {
   final bool isMe;
   final bool showHeader; // tampil avatar + nama (awal grup)
   final bool showTime; // tampil jam + centang (akhir grup)
+  final VoidCallback? onLongPress; // menu pesan
+  final VoidCallback? onProfil; // tekan nama/foto pengirim
   const _MessageBubble({
     required this.message,
     required this.isMe,
     this.showHeader = true,
     this.showTime = true,
+    this.onLongPress,
+    this.onProfil,
   });
+
+  // Kutipan pesan yang dibalas (tidak ditampilkan untuk pesan terhapus).
+  ChatReply? get _kutip => message.isDeleted ? null : message.replyTo;
+
+  // Blok quote di atas isi bubble: nama pengirim asli + isi singkat.
+  Widget _kutipanBalasan(BuildContext context, bool isMe) {
+    final aksen = Theme.of(context).brightness == Brightness.dark
+        ? UniTalkChatTheme.darkSenderName
+        : UniTalkChatTheme.lightSenderName;
+    final warnaNama = isMe ? Colors.white : aksen;
+    final warnaIsi = isMe
+        ? Colors.white.withValues(alpha: 0.8)
+        : (Theme.of(context).brightness == Brightness.dark
+            ? UniTalkChatTheme.darkTextSecondary
+            : UniTalkChatTheme.lightTextSecondary);
+    final balas = _kutip!;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(8, 5, 8, 6),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: isMe ? 0.12 : 0.05),
+        borderRadius: BorderRadius.circular(8),
+        border: Border(left: BorderSide(color: warnaNama, width: 3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            balas.senderName,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.bold,
+              color: warnaNama,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          Text(
+            balas.ringkas,
+            style: TextStyle(fontSize: 12, color: warnaIsi, fontStyle: balas.isDeleted ? FontStyle.italic : null),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
 
   // Lampiran dibuka seperti WA: gambar -> viewer layar penuh (bisa zoom
   // + unduh), dokumen -> langsung diunduh lalu dibuka aplikasi bawaan.
@@ -1246,24 +1536,15 @@ class _MessageBubble extends StatelessWidget {
           if (!isMe) ...[
             // Slot avatar tetap ada biar bubble lanjutan tetap sejajar.
             if (showHeader)
-              Container(
-                width: 32,
-                height: 32,
-                margin: const EdgeInsets.only(right: 8, bottom: 2),
-                decoration: BoxDecoration(
-                  color: colorForSender(
-                    message.senderName,
-                  ).withValues(alpha: 0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: Center(
-                  child: Text(
-                    message.senderInitial,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: colorForSender(message.senderName),
-                    ),
+              Padding(
+                padding: const EdgeInsets.only(right: 8, bottom: 2),
+                child: GestureDetector(
+                  onTap: onProfil,
+                  child: AvatarProfil(
+                    name: message.senderName,
+                    url: message.senderAvatar,
+                    radius: 16,
+                    warna: colorForSender(message.senderName),
                   ),
                 ),
               )
@@ -1281,12 +1562,15 @@ class _MessageBubble extends StatelessWidget {
                   // Foto tampil menonjol di atas bubble (ala WhatsApp);
                   // lampiran lain (video/dokumen/VN) ikut di DALAM bubble.
                   if (message.attachmentUrl != null &&
-                      message.attachmentIsImage) ...[
+                      message.attachmentIsImage &&
+                      !message.isDeleted) ...[
                     _lampiranBubble(context, message, isMe),
                     const SizedBox(height: 4),
                   ],
                   if (!isMe && showHeader)
-                    Padding(
+                    GestureDetector(
+                      onTap: onProfil,
+                      child: Padding(
                       padding: const EdgeInsets.only(bottom: 3, left: 4),
                       child: Text(
                         message.senderName,
@@ -1299,13 +1583,18 @@ class _MessageBubble extends StatelessWidget {
                         ),
                       ),
                     ),
+                    ),
                   // Bubble utama: lampiran (bukan foto) dan/atau teks.
                   // Kalau keduanya kosong, bubble tidak digambar sama sekali
                   // (tidak ada lagi bubble kosong).
-                  if (message.text.trim().isNotEmpty ||
+                  if (message.isDeleted ||
+                      message.text.trim().isNotEmpty ||
                       (message.attachmentUrl != null &&
                           !message.attachmentIsImage))
-                    Container(
+                    GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onLongPress: onLongPress,
+                      child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 8,
@@ -1337,36 +1626,90 @@ class _MessageBubble extends StatelessWidget {
                           ),
                         ],
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (message.attachmentUrl != null &&
-                              !message.attachmentIsImage) ...[
-                            _lampiranBubble(context, message, isMe),
-                          ],
-                          if (message.text.trim().isNotEmpty) ...[
-                            if (message.attachmentUrl != null &&
-                                !message.attachmentIsImage)
-                              const SizedBox(height: 6),
-                            Text(
-                              message.text,
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: isMe
-                                    ? Colors.white
-                                    : (Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? UniTalkChatTheme.darkTextPrimary
-                                        : UniTalkChatTheme.lightTextPrimary),
-                                height: 1.4,
-                              ),
-                            ),
-                          ],
-                        ],
+                      // Ada kutipan balasan: lebar bubble mengikuti isi
+                      // supaya blok kutipannya pas dengan lebar bubble.
+                      child: Builder(
+                        builder: (ctx) {
+                          final isi = Column(
+                            crossAxisAlignment: _kutip == null
+                                ? CrossAxisAlignment.start
+                                : CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_kutip != null) _kutipanBalasan(ctx, isMe),
+                              if (message.isDeleted)
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.block,
+                                      size: 14,
+                                      color: isMe
+                                          ? Colors.white70
+                                          : UniTalkChatTheme.lightTextSecondary,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Pesan dihapus',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontStyle: FontStyle.italic,
+                                        color: isMe
+                                            ? Colors.white70
+                                            : UniTalkChatTheme.lightTextSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              else ...[
+                                if (message.attachmentUrl != null &&
+                                    !message.attachmentIsImage) ...[
+                                  _lampiranBubble(context, message, isMe),
+                                ],
+                                if (message.text.trim().isNotEmpty) ...[
+                                  if (message.attachmentUrl != null &&
+                                      !message.attachmentIsImage)
+                                    const SizedBox(height: 6),
+                                  TeksKaya(
+                                    text: message.text,
+                                    warnaLink: isMe
+                                        ? Colors.white
+                                        : Theme.of(context).colorScheme.primary,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: isMe
+                                          ? Colors.white
+                                          : (Theme.of(context).brightness ==
+                                                  Brightness.dark
+                                              ? UniTalkChatTheme.darkTextPrimary
+                                              : UniTalkChatTheme.lightTextPrimary),
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ],
+                          );
+                          return _kutip == null ? isi : IntrinsicWidth(child: isi);
+                        },
                       ),
                     ),
+                    ),
                   if (showTime) ...[
+                          if (message.edited)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 4),
+                              child: Text(
+                                'diedit',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: Theme.of(context).brightness ==
+                                          Brightness.dark
+                                      ? UniTalkChatTheme.darkTextSecondary
+                                      : UniTalkChatTheme.lightTextSecondary,
+                                ),
+                              ),
+                            ),
                     const SizedBox(height: 3),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),

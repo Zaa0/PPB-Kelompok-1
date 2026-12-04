@@ -9,6 +9,7 @@ import '../data/app_repository.dart';
 import '../data/local_repository.dart';
 import '../models/app_data.dart';
 import '../services/notifications.dart';
+import '../services/pengingat_acara.dart';
 import '../services/e2e_crypto.dart';
 
 // State terpusat aplikasi: identitas user/guest, daftar room, membership,
@@ -76,7 +77,98 @@ class AppState extends ChangeNotifier {
   Timer? _bannerTimer;
   String? _lastRoomsSig; // penanda perubahan daftar room (perf)
 
-  List<ChatRoom> get rooms => List.unmodifiable(_rooms);
+  // Chat yang di-pin ditaruh paling atas (urutan lain tidak berubah).
+  List<ChatRoom> get rooms {
+    if (_pinChat.isEmpty) return List.unmodifiable(_rooms);
+    final urut = List<ChatRoom>.of(_rooms);
+    urut.sort((a, b) {
+      final pa = _pinChat.contains(a.id) ? 0 : 1;
+      final pb = _pinChat.contains(b.id) ? 0 : 1;
+      return pa.compareTo(pb);
+    });
+    return List.unmodifiable(urut);
+  }
+
+  String? get avatarUrl => _avatarUrl;
+  bool dipin(String roomId) => _pinChat.contains(roomId);
+
+  void togglePin(String roomId) {
+    if (!_pinChat.remove(roomId)) _pinChat.add(roomId);
+    unawaited(_repo?.saveSetting('pin_chat', jsonEncode(_pinChat.toList())));
+    notifyListeners();
+  }
+
+  List<RoomAcara> acaraFor(String roomId) =>
+      _acaraByRoom[roomId] ?? const [];
+
+  Future<void> muatAcara(ChatRoom room) async {
+    if (_api == null || _token == null) return;
+    try {
+      _acaraByRoom[room.id] = await _api!.fetchAcara(_token!, room.id);
+      await jadwalkanPengingatAcara(room.id, room.name, _acaraByRoom[room.id]!);
+      notifyListeners();
+    } on ApiException catch (e) {
+      _handleApiError(e);
+    }
+  }
+
+  // Return false + pesan lewat [salah] kalau server menolak.
+  Future<bool> tambahAcara(
+    ChatRoom room, {
+    required String title,
+    required DateTime startsAt,
+    String description = '',
+    String place = '',
+    void Function(String pesan)? salah,
+  }) async {
+    try {
+      final baru = await _api!.tambahAcara(
+        _token!,
+        room.id,
+        title: title,
+        startsAt: startsAt,
+        description: description,
+        place: place,
+      );
+      (_acaraByRoom[room.id] ??= []).add(baru);
+      _acaraByRoom[room.id]!.sort((a, b) => a.startsAt.compareTo(b.startsAt));
+      await jadwalkanPengingatAcara(room.id, room.name, _acaraByRoom[room.id]!);
+      notifyListeners();
+      return true;
+    } on ApiException catch (e) {
+      if (e.statusCode == 401) {
+        _handleApiError(e);
+      } else if (salah != null) {
+        salah(e.message);
+      }
+      return false;
+    }
+  }
+
+  Future<bool> hapusAcara(ChatRoom room, RoomAcara acara) async {
+    try {
+      await _api!.hapusAcara(_token!, acara.id);
+    } on ApiException catch (e) {
+      _handleApiError(e);
+      return false;
+    }
+    _acaraByRoom[room.id]?.removeWhere((a) => a.id == acara.id);
+    await jadwalkanPengingatAcara(room.id, room.name, _acaraByRoom[room.id] ?? []);
+    notifyListeners();
+    return true;
+  }
+
+  Future<bool> unggahAvatar(Uint8List bytes, String nama) async {
+    if (_api == null || _token == null) return false;
+    try {
+      _avatarUrl = await _api!.unggahAvatar(_token!, bytes, nama);
+      notifyListeners();
+      return true;
+    } on ApiException catch (e) {
+      _handleApiError(e);
+      rethrow;
+    }
+  }
   Map<String, String>? get banner => _banner;
   int unreadFor(String roomId) => _unreadByRoom[roomId] ?? 0;
 
@@ -194,6 +286,13 @@ class AppState extends ChangeNotifier {
       _api = ApiClient(baseUrl: server);
     }
 
+    final pin = await repo.loadSetting('pin_chat');
+    if (pin != null && pin.isNotEmpty) {
+      try {
+        _pinChat = (jsonDecode(pin) as List<dynamic>).map((e) => '$e').toSet();
+      } catch (_) {}
+    }
+
     // Sesi online divalidasi di background: kalau token masih valid,
     // data langsung di-refresh dari API.
     if (_api != null && _token != null) {
@@ -210,6 +309,7 @@ class AppState extends ChangeNotifier {
       _displayName = me.name;
       _realName = me.realName;
       _nim = me.nim ?? '';
+      _avatarUrl = me.avatarUrl;
       _isGuest = me.isGuest;
       _currentUserId = '${me.userId}';
       _offline = false;
@@ -265,6 +365,8 @@ class AppState extends ChangeNotifier {
     _joinedIds = {};
     _rooms = List.from(DummyData.rooms);
     unawaited(_repo?.saveRooms(_rooms));
+    _acaraByRoom.clear();
+    _sinkronPesan.clear();
   }
 
   void _keluarDariSesi() {
@@ -349,6 +451,7 @@ class AppState extends ChangeNotifier {
     _displayName = res.name;
     _realName = res.realName;
     _nim = res.nim ?? '';
+    _avatarUrl = res.avatarUrl;
     _sigapUnread = false;
     _saveSession();
     _startRoomRefresh();
@@ -450,6 +553,14 @@ class AppState extends ChangeNotifier {
   // sudah dilihat, jangan munculkan badge/banner/notifikasi untuk pesan lama.
   bool _sigapUnread = false;
 
+  // Chat yang di-pin pengguna (naik ke atas daftar; tersimpan di perangkat).
+  Set<String> _pinChat = {};
+  // Acara / jadwal per room (dari server).
+  final Map<String, List<RoomAcara>> _acaraByRoom = {};
+  // Jam server terakhir sinkron pesan per room (untuk ?since=).
+  final Map<String, DateTime> _sinkronPesan = {};
+  String? _avatarUrl; // URL foto profil akun yang login
+
   /// Perangkat ini memegang kunci room: pesan bisa dibaca & dikirim terenkripsi.
   bool punyaKunci(String roomId) => _kunciRoom[roomId] != null;
 
@@ -516,6 +627,20 @@ class AppState extends ChangeNotifier {
   // Dekripsi seluruh daftar pesan (dipakai setelah fetch dari server).
   Future<void> _terangiPesan(String roomId, List<ChatMessage> msgs) async {
     for (var i = 0; i < msgs.length; i++) {
+      final balas = msgs[i].replyTo;
+      if (balas != null && E2eCrypto.adalahTerenkripsi(balas.text)) {
+        msgs[i] = msgs[i].copyWith(
+          replyTo: ChatReply(
+            id: balas.id,
+            senderId: balas.senderId,
+            senderName: balas.senderName,
+            text: await teksTampil(roomId, balas.text),
+            isDeleted: balas.isDeleted,
+            attachmentName: balas.attachmentName,
+            attachmentIsImage: balas.attachmentIsImage,
+          ),
+        );
+      }
       if (!E2eCrypto.adalahTerenkripsi(msgs[i].text)) continue;
       msgs[i] = msgs[i].copyWith(text: await teksTampil(roomId, msgs[i].text));
     }
@@ -817,7 +942,7 @@ class AppState extends ChangeNotifier {
           .map(
             (r) =>
                 '${r.room.id}:${r.room.lastMessage}:${r.room.memberCount}:'
-                '${r.lastSenderId}',
+                '${r.lastSenderId}:${r.pinned?.id}',
           )
           .join('|');
       berubah = sig != _lastRoomsSig;
@@ -833,6 +958,16 @@ class AppState extends ChangeNotifier {
         _rooms[i] = _rooms[i].copyWith(
           lastMessage: await teksTampil(r.id, r.lastMessage),
         );
+      }
+      for (final r in list) {
+        final pin = r.pinned;
+        if (pin == null || !E2eCrypto.adalahTerenkripsi(pin.text)) continue;
+        final i = _rooms.indexWhere((x) => x.id == r.room.id);
+        if (i != -1) {
+          _rooms[i] = _rooms[i].copyWith(
+            pinned: pin.copyWith(text: await teksTampil(r.room.id, pin.text)),
+          );
+        }
       }
       _myRoomIds = {for (final r in list) if (r.isAdmin) r.room.id};
       _joinedIds = {for (final r in list) if (r.isMember) r.room.id};
@@ -984,6 +1119,7 @@ class AppState extends ChangeNotifier {
       await _terangiPesan(room.id, msgs);
       _messagesByRoom[room.id] = msgs;
       _trackLastMessageId(room.id, msgs);
+      _catatSinkron(room.id, msgs);
       // Pakai jam pesan terakhir (jam server), bukan jam HP: kalau jam HP
       // lebih lambat, pesan yang sudah dibaca dianggap baru di refresh lalu.
       _lastSeen[room.id] = msgs.isEmpty ? DateTime.now() : msgs.last.createdAt;
@@ -1002,6 +1138,7 @@ class AppState extends ChangeNotifier {
     String text, {
     Uint8List? attachmentBytes,
     String? attachmentName,
+    ChatMessage? replyTo, // pesan yang dibalas
   }) async {
     final t = text.trim();
     if (t.isEmpty && attachmentBytes == null) return true;
@@ -1029,9 +1166,36 @@ class AppState extends ChangeNotifier {
           teksKirim,
           fileBytes: attachmentBytes,
           fileName: attachmentName,
+          replyToId: replyTo == null || replyTo.pending ? null : int.tryParse(replyTo.id),
         );
-        // Di layar sendiri tampilkan teks asli (kita yang mengenkripsinya).
-        msgs.add(teksKirim == t ? m : m.copyWith(text: t));
+        // Di layar sendiri tampilkan teks asli (kita yang mengenkripsinya);
+        // kutipan balasannya dibaca juga (aslinya sandi).
+        ChatReply? kutipan = m.replyTo;
+        if (kutipan == null && replyTo != null) {
+          kutipan = ChatReply(
+            id: replyTo.id,
+            senderId: replyTo.senderId,
+            senderName: replyTo.senderName,
+            text: replyTo.text,
+            isDeleted: replyTo.isDeleted,
+            attachmentName: replyTo.attachmentName,
+            attachmentIsImage: replyTo.attachmentIsImage,
+          );
+        }
+        msgs.add(m.copyWith(text: t, replyTo: kutipan));
+        if (kutipan != null && E2eCrypto.adalahTerenkripsi(kutipan.text)) {
+          msgs[msgs.length - 1] = msgs.last.copyWith(
+            replyTo: ChatReply(
+              id: kutipan.id,
+              senderId: kutipan.senderId,
+              senderName: kutipan.senderName,
+              text: await teksTampil(room.id, kutipan.text),
+              isDeleted: kutipan.isDeleted,
+              attachmentName: kutipan.attachmentName,
+              attachmentIsImage: kutipan.attachmentIsImage,
+            ),
+          );
+        }
         _trackLastMessageId(room.id, [m]);
         _lastSeen[room.id] = m.createdAt;
         _bumpRoomLastMessage(room.id, teksPesan);
@@ -1059,6 +1223,17 @@ class AppState extends ChangeNotifier {
         text: t.isEmpty ? teksPesan : t,
         createdAt: DateTime.now(),
         pending: true,
+        replyTo: replyTo == null
+            ? null
+            : ChatReply(
+                id: replyTo.id,
+                senderId: replyTo.senderId,
+                senderName: replyTo.senderName,
+                text: replyTo.text,
+                isDeleted: replyTo.isDeleted,
+                attachmentName: replyTo.attachmentName,
+                attachmentIsImage: replyTo.attachmentIsImage,
+              ),
       ),
     );
     _bumpRoomLastMessage(room.id, teksPesan);
@@ -1075,17 +1250,73 @@ class AppState extends ChangeNotifier {
     await sendMessage(match.first, pesan);
   }
 
-  Future<void> deleteMessage(ChatRoom room, ChatMessage message) async {
+  // Hapus untuk semua orang. Di perangkat lain pesannya berubah jadi
+  // "Pesan dihapus" lewat sinkron perubahan (polling).
+  Future<bool> deleteMessage(ChatRoom room, ChatMessage message) async {
     if (_useApi) {
       try {
         await _api!.deleteMessage(_token!, message.id);
       } on ApiException catch (e) {
         _handleApiError(e);
+        return false;
       }
     }
-    _messagesByRoom[room.id]?.removeWhere((m) => m.id == message.id);
+    final list = _messagesByRoom[room.id];
+    final i = list?.indexWhere((m) => m.id == message.id) ?? -1;
+    if (i != -1) {
+      list![i] = list[i].copyWith(
+        isDeleted: true,
+        text: '',
+        replyTo: list[i].replyTo,
+      );
+    }
     _saveMessages(room.id);
     notifyListeners();
+    return true;
+  }
+
+  // Edit isi pesan sendiri. Teks disandikan dulu dengan kunci room.
+  Future<bool> editMessage(ChatRoom room, ChatMessage message, String text) async {
+    final t = text.trim();
+    if (t.isEmpty || !_useApi) return false;
+    try {
+      final kunci = await _kunciRoomUntuk(room.id);
+      final teksKirim = kunci == null ? t : await E2eCrypto.enkripPesan(t, kunci);
+      final ubah = await _api!.editMessage(_token!, message.id, teksKirim);
+      final list = _messagesByRoom[room.id];
+      final i = list?.indexWhere((m) => m.id == message.id) ?? -1;
+      if (i != -1) {
+        list![i] = ubah.copyWith(text: t, replyTo: list[i].replyTo);
+        if (_sinkronPesan[room.id] != null && ubah.updatedAt != null) {
+          _sinkronPesan[room.id] = ubah.updatedAt!;
+        }
+      }
+      _saveMessages(room.id);
+      notifyListeners();
+      return true;
+    } on ApiException catch (e) {
+      _handleApiError(e);
+      return false;
+    }
+  }
+
+  // Pasang / lepas pin pengumuman (hanya admin room).
+  Future<bool> pinPesan(ChatRoom room, ChatMessage message) async {
+    if (!_useApi) return false;
+    try {
+      final id = await _api!.pinPesan(_token!, room.id, message.id);
+      final i = _rooms.indexWhere((r) => r.id == room.id);
+      if (i != -1) {
+        _rooms[i] = id == null
+            ? _rooms[i].copyWith(lepasPin: true)
+            : _rooms[i].copyWith(pinned: message);
+      }
+      notifyListeners();
+      return true;
+    } on ApiException catch (e) {
+      _handleApiError(e);
+      return false;
+    }
   }
 
   // ── Polling: ambil pesan baru tiap 1 detik selama chat dibuka ──
@@ -1113,21 +1344,40 @@ class AppState extends ChangeNotifier {
     }
     try {
       final after = _lastMessageId[roomId];
-      final fresh = await _api!.fetchMessages(_token!, roomId, after: after);
-      if (fresh.isEmpty) return;
-      // E2E: pesan baru dari server dibaca kembali di perangkat.
+      final sinkron = _sinkronPesan[roomId];
+      final hasil = await _api!.syncMessages(
+        _token!,
+        roomId,
+        after: after,
+        since: after == null || sinkron == null
+            ? null
+            : sinkron.subtract(const Duration(seconds: 2)).millisecondsSinceEpoch ~/ 1000,
+      );
+      final fresh = hasil.baru;
+      final ubah = hasil.ubah;
+      if (fresh.isEmpty && ubah.isEmpty) return;
+      // E2E: pesan dari server dibaca kembali di perangkat.
       await _terangiPesan(roomId, fresh);
+      await _terangiPesan(roomId, ubah);
       final list = _messagesByRoom[roomId]!;
+      var berubah = false;
+      for (final u in ubah) {
+        final i = list.indexWhere((m) => m.id == u.id);
+        if (i != -1) {
+          list[i] = u;
+          berubah = true;
+        }
+      }
       final ada = list.map((m) => m.id).toSet();
-      var ditambah = false;
       for (final m in fresh) {
         if (!ada.contains(m.id)) {
           list.add(m);
-          ditambah = true;
+          berubah = true;
         }
       }
-      if (!ditambah) return;
+      if (!berubah) return;
       _trackLastMessageId(roomId, fresh);
+      _catatSinkron(roomId, [...fresh, ...ubah]);
       // Room ini sedang terbuka: pesan yang baru masuk sudah terlihat, jangan
       // ditandai belum dibaca saat daftar room di-refresh < 5 detik kemudian.
       _lastSeen[roomId] = list.last.createdAt;
@@ -1140,6 +1390,16 @@ class AppState extends ChangeNotifier {
         return;
       }
       _handleApiError(e);
+    }
+  }
+
+  // Catat jam server terbaru di antara pesan yang barusan dimuat.
+  void _catatSinkron(String roomId, List<ChatMessage> msgs) {
+    for (final m in msgs) {
+      final at = m.updatedAt;
+      if (at == null) continue;
+      final cur = _sinkronPesan[roomId];
+      if (cur == null || at.isAfter(cur)) _sinkronPesan[roomId] = at;
     }
   }
 

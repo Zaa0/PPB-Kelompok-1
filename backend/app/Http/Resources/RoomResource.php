@@ -3,6 +3,7 @@
 namespace App\Http\Resources;
 
 use Illuminate\Http\Request;
+use App\Support\Pesan;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
@@ -10,6 +11,16 @@ use Illuminate\Http\Resources\Json\JsonResource;
  */
 class RoomResource extends JsonResource
 {
+    // Pengumuman yang di-pin admin (null kalau tidak ada / sudah dihapus).
+    private function pesanPin(): ?array
+    {
+        $this->resource->loadMissing('pinnedMessage.sender:id,name,alias,avatar_path');
+
+        return $this->pinnedMessage !== null && ! $this->pinnedMessage->is_deleted
+            ? Pesan::format($this->pinnedMessage)
+            : null;
+    }
+
     public function toArray(Request $request): array
     {
         $user = $request->user();
@@ -59,6 +70,7 @@ class RoomResource extends JsonResource
             'allow_guest' => $this->allow_guest,
             'created_by' => $this->created_by,
             'peer_name' => $peerName,
+            'pinned_message' => $this->pesanPin(),
             'e2e' => [
                 'ready' => $siap,
                 'has_key' => $sayaPunya,

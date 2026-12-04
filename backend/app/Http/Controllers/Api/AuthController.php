@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -116,7 +117,7 @@ class AuthController extends Controller
 
         $user = User::where('nim', trim($nim))
             ->where('is_guest', false)
-            ->first(['id', 'name', 'alias', 'nim']);
+            ->first(['id', 'name', 'alias', 'nim', 'avatar_path']);
 
         if (! $user) {
             return response()->json(['message' => 'NIM tidak ditemukan'], 404);
@@ -127,7 +128,47 @@ class AuthController extends Controller
             'name' => $user->alias ?? $user->name,
             'real_name' => $user->name,
             'nim' => $user->nim,
+            'avatar_url' => $user->avatar_path ? '/attachments/' . $user->avatar_path : null,
         ]]);
+    }
+
+    // Unggah / ganti foto profil (ditampilkan di anggota, kartu profil, chat).
+    public function avatar(Request $request): JsonResponse
+    {
+        if ($request->user()->is_guest) {
+            return response()->json(['message' => 'Guest tidak bisa memasang foto profil.'], 403);
+        }
+
+        $request->validate([
+            'file' => ['required', 'file', 'image', 'mimes:jpeg,jpg,png,webp,gif', 'max:5120'],
+        ], [
+            'file.image' => 'File harus berupa gambar.',
+            'file.mimes' => 'Format foto harus JPG, PNG, WEBP, atau GIF.',
+            'file.max' => 'Ukuran foto maksimal 5 MB.',
+        ]);
+
+        $user = $request->user();
+        $ext = strtolower($request->file('file')->getClientOriginalExtension() ?: 'jpg');
+        $lama = $user->avatar_path;
+        $user->avatar_path = $request->file('file')->storeAs('avatars', uniqid() . '.' . $ext, 'public');
+        $user->save();
+        if ($lama) {
+            Storage::disk('public')->delete($lama);
+        }
+
+        return response()->json(['message' => 'Foto profil diperbarui', 'user' => $this->formatUser($user)]);
+    }
+
+    public function hapusAvatar(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if ($user->avatar_path) {
+            Storage::disk('public')->delete($user->avatar_path);
+            $user->avatar_path = null;
+            $user->save();
+        }
+
+        return response()->json(['message' => 'Foto profil dihapus', 'user' => $this->formatUser($user)]);
     }
 
     private function respondWithToken(User $user, string $message): JsonResponse
@@ -148,6 +189,7 @@ class AuthController extends Controller
             'nim' => $user->nim,
             'email' => $user->email,
             'is_guest' => $user->is_guest,
+            'avatar_url' => $user->avatar_path ? '/attachments/' . $user->avatar_path : null,
         ];
     }
 }

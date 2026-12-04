@@ -2,7 +2,6 @@
 // Pemicunya polling di AppState saat ada pesan baru di room lain.
 // Suara notifikasi tidak diatur di sini -> otomatis mengikuti
 // pengaturan bawaan perangkat (sesuai permintaan tim).
-import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 final notifPlugin = FlutterLocalNotificationsPlugin();
@@ -89,5 +88,5 @@ Future<void> showMessageNotification({
   );
 }
 
-@visibleForTesting
+// Notifikasi sudah diinisialisasi (aplikasi saja; belum di lingkungan tes).
 bool get notificationsReady => _ready;
