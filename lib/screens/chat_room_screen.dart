@@ -99,24 +99,27 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     final text = _msgCtrl.text.trim();
     if ((text.isEmpty && _attachmentBytes == null) || _sending) return;
     setState(() => _sending = true);
+    // Input hanya dikosongkan kalau benar-benar terkirim; kalau gagal, teks &
+    // lampiran tetap ada supaya tinggal tekan kirim sekali lagi.
     final sukses = await _app.sendMessage(
       widget.room,
       text,
       attachmentBytes: _attachmentBytes,
       attachmentName: _attachmentName,
     );
-    _msgCtrl.clear();
-    if (mounted) {
-      setState(() {
-        _sending = false;
+    if (!mounted) return;
+    if (sukses) _msgCtrl.clear();
+    setState(() {
+      _sending = false;
+      if (sukses) {
         _attachmentBytes = null;
         _attachmentName = null;
-      });
-      if (!sukses) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Pesan gagal terkirim, coba lagi')),
-        );
       }
+    });
+    if (!sukses) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Pesan gagal terkirim, coba lagi')),
+      );
     }
   }
 
@@ -600,11 +603,15 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                       trailing: (app.isAdmin(widget.room) && m.id != app.userId)
                           ? TextButton(
                               onPressed: () async {
-                                await app.kickMember(widget.room, m);
+                                final ok = await app.kickMember(widget.room, m);
                                 if (!mounted) return;
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
-                                    content: Text('${m.name} dikeluarkan'),
+                                    content: Text(
+                                      ok
+                                          ? '${m.name} dikeluarkan'
+                                          : 'Gagal mengeluarkan ${m.name}',
+                                    ),
                                   ),
                                 );
                               },

@@ -20,6 +20,20 @@ class AuthController extends Controller
             'nim' => ['required', 'string', 'max:15', 'unique:users,nim'],
             'email' => ['required', 'email', 'max:120', 'unique:users,email'],
             'password' => ['required', 'string', 'min:6'],
+        ], [
+            // Pesan sendiri supaya yang ditampilkan di aplikasi berbahasa
+            // Indonesia (bawaan Laravel berbahasa Inggris).
+            'name.required' => 'Nama harus diisi.',
+            'name.max' => 'Nama maksimal 60 karakter.',
+            'nim.required' => 'NIM harus diisi.',
+            'nim.max' => 'NIM maksimal 15 karakter.',
+            'nim.unique' => 'NIM ini sudah terdaftar. Login saja, atau pakai NIM lain.',
+            'email.required' => 'Email harus diisi.',
+            'email.email' => 'Format email tidak benar.',
+            'email.max' => 'Email maksimal 120 karakter.',
+            'email.unique' => 'Email ini sudah terdaftar. Login saja.',
+            'password.required' => 'Password harus diisi.',
+            'password.min' => 'Password minimal 6 karakter.',
         ]);
 
         $user = User::create([

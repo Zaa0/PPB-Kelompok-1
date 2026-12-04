@@ -196,5 +196,15 @@ void main() {
     final dmDiServer = await a.api!.fetchMessages(a.token!, dariA.id);
     expect(dmDiServer.single.text, startsWith('enc:v1:'));
     expect(dmDiServer.single.text, isNot(contains('perpus')));
+
+    // ── Logout lalu akun lain di perangkat yang sama ──
+    // Pesan & kunci milik akun sebelumnya tidak boleh terbawa.
+    await a2.logout();
+    final c = a2; // perangkat yang sama dipakai akun baru
+    await c.registerAndStart('Uji Salsa', 'uji-c-$unik@sampel.ac.id', 'rahasia-c', nim: '93${unik.substring(unik.length - 8)}');
+    await c.refreshRooms(silent: true);
+    expect(c.hasSession, isTrue);
+    expect(c.rooms.map((r) => r.id), isNot(contains(buatanA.id)), reason: 'room akun sebelumnya tidak terbawa');
+    expect(c.messagesFor(buatanA).length, 0, reason: 'chat akun sebelumnya tidak terbawa');
   }, timeout: const Timeout(Duration(minutes: 3)), skip: _url.isEmpty);
 }

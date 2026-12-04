@@ -122,6 +122,7 @@ class AppState extends ChangeNotifier {
     _offline = false;
     _gagalBeruntun = 0;
     _bersihkanE2E();
+    _resetCacheSesi(sesiServer: true);
     unawaited(_repo?.clearSession());
     notifyListeners();
     return true;
@@ -161,6 +162,7 @@ class AppState extends ChangeNotifier {
       if (session.nim != null) _nim = session.nim!;
       _token = session.token;
       if (session.userId != null) _currentUserId = session.userId!;
+      _sigapUnread = false;
     }
 
     final rooms = await repo.loadRooms();
@@ -200,6 +202,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _validateAndRefresh() async {
+    // Dijalankan lebih dulu: kalau server belum bisa dihubungi saat app
+    // dibuka, timer inilah yang mencoba lagi sampai server hidup.
+    _startRoomRefresh();
     try {
       final me = await _api!.me(_token!);
       _displayName = me.name;
@@ -211,7 +216,6 @@ class AppState extends ChangeNotifier {
       _gagalBeruntun = 0;
       await _pastikanIdentitas();
       await refreshRooms(silent: true);
-      _startRoomRefresh();
     } on ApiException catch (e) {
       _handleApiError(e);
     }
@@ -233,13 +237,46 @@ class AppState extends ChangeNotifier {
 
   // Akhiri sesi dan kembali ke halaman awal (token mati, atau kunci
   // enkripsi akun hanya bisa dipulihkan dengan login ulang memakai password).
+  // Kosongkan data per-room milik sesi yang berakhir: cache pesan/anggota,
+  // penanda belum dibaca, dan kunci room tersimpan di perangkat. Tanpa ini,
+  // akun berikutnya yang login di HP yang sama masih melihat chat akun
+  // sebelumnya dan langsung memegang kunci room-nya (bypass "menunggu kunci").
+  //
+  // [sesiServer] = sesi yang berakhir adalah sesi login ke server. Sesi lokal
+  // (mode tanpa server) sengaja tetap menyimpan room-nya.
+  void _resetCacheSesi({required bool sesiServer}) {
+    _unreadByRoom.clear();
+    _lastSeen.clear();
+    _bannerTimer?.cancel();
+    _banner = null;
+    _sigapUnread = false;
+    if (!sesiServer) return;
+
+    final idRoom = <String>{..._messagesByRoom.keys, ..._kunciRoom.keys};
+    for (final id in idRoom) {
+      unawaited(_repo?.saveMessages(id, []));
+      unawaited(_repo?.saveSetting('e2e_kunci_$id', ''));
+    }
+    _messagesByRoom.clear();
+    _membersByRoom.clear();
+    _lastMessageId.clear();
+    _lastRoomsSig = null;
+    _myRoomIds = {};
+    _joinedIds = {};
+    _rooms = List.from(DummyData.rooms);
+    unawaited(_repo?.saveRooms(_rooms));
+  }
+
   void _keluarDariSesi() {
     _token = null;
     _hasSession = false;
     _isGuest = false;
     _displayName = 'User';
     _currentUserId = 'me';
+    stopPolling();
+    _roomsTimer?.cancel(); // sesi selesai: pewaktu refresh tidak diperlukan
     _bersihkanE2E();
+    _resetCacheSesi(sesiServer: true);
     _saveSession(clear: true);
     notifyListeners();
   }
@@ -247,6 +284,10 @@ class AppState extends ChangeNotifier {
   void _handleApiError(ApiException e) {
     if (e.statusCode == 401) {
       _keluarDariSesi();
+    } else if (e.statusCode != null && e.statusCode! < 500) {
+      // Server menjawab (terlarang/tidak ditemukan/ditolak): koneksinya baik,
+      // jangan dihitung sebagai gagal jaringan - kalau dihitung, tiga kali
+      // 403 berturut-turut membuat aplikasi keliru masuk mode offline.
     } else {
       _gagalBeruntun++;
       // Ambang 3x gagal (≈15 detik refresh room): tunnel/jaringan sesekali
@@ -285,13 +326,19 @@ class AppState extends ChangeNotifier {
 
   Future<void> startGuestSession() async {
     if (_api != null && !_offline) {
-      final res = await _api!.guest();
-      _applyAuth(res);
-      await _pastikanIdentitas();
-      await refreshRooms(silent: true);
-    } else {
-      startSession(isGuest: true, userName: 'Guest');
+      try {
+        final res = await _api!.guest();
+        _applyAuth(res);
+        await _pastikanIdentitas();
+        await refreshRooms(silent: true);
+        return;
+      } on ApiException catch (e) {
+        // Server menjawab dengan error: tampilkan pesannya ke pengguna.
+        if (e.statusCode != null) rethrow;
+        // Server tidak terjangkau: lanjut ke sesi lokal (mode offline).
+      }
     }
+    startSession(isGuest: true, userName: 'Guest');
   }
 
   void _applyAuth(AuthResult res) {
@@ -302,6 +349,7 @@ class AppState extends ChangeNotifier {
     _displayName = res.name;
     _realName = res.realName;
     _nim = res.nim ?? '';
+    _sigapUnread = false;
     _saveSession();
     _startRoomRefresh();
     notifyListeners();
@@ -333,28 +381,26 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    if (_api != null && _token != null) {
-      try {
-        await _api!.logout(_token!);
-      } on ApiException {
-        // Token sudah mati / server mati — tetap bersihkan lokal.
-      }
-    }
+    final tokenLama = _api != null ? _token : null;
     _token = null;
     _hasSession = false;
     _isGuest = false;
     _displayName = 'User';
     _currentUserId = 'me';
+    // Bersihkan lokal dulu (tanpa menunggu jaringan), lalu kabari server.
     stopPolling();
     _roomsTimer?.cancel();
-    _bannerTimer?.cancel();
-    _banner = null;
-    _unreadByRoom.clear();
-    _lastSeen.clear();
-    _lastRoomsSig = null;
     _bersihkanE2E();
+    _resetCacheSesi(sesiServer: tokenLama != null);
     _saveSession(clear: true);
     notifyListeners();
+    if (tokenLama != null) {
+      try {
+        await _api!.logout(tokenLama);
+      } on ApiException {
+        // Token sudah mati / server mati — lokal sudah bersih.
+      }
+    }
   }
 
   void rename(String alias) {
@@ -400,6 +446,9 @@ class AppState extends ChangeNotifier {
   final Map<String, List<KunciPending>> _pendingRoom = {};
   final Map<String, String> _previewMentah = {}; // sandi pesan terakhir per room
   final Map<String, DateTime> _percobaanKunci = {};
+  // Siklus refresh pertama sesudah login: anggap semua pesan yang sudah ada
+  // sudah dilihat, jangan munculkan badge/banner/notifikasi untuk pesan lama.
+  bool _sigapUnread = false;
 
   /// Perangkat ini memegang kunci room: pesan bisa dibaca & dikirim terenkripsi.
   bool punyaKunci(String roomId) => _kunciRoom[roomId] != null;
@@ -916,6 +965,11 @@ class AppState extends ChangeNotifier {
   // Pesan per room: diambil dari cache/dummy saat pertama dibuka, lalu
   // ditimpa hasil API kalau online.
   List<ChatMessage> messagesFor(ChatRoom room) {
+    final ada = _messagesByRoom[room.id];
+    if (ada != null) return ada;
+    // Sesi server: tampilkan kosong sampai pesan aslinya dimuat (chat contoh
+    // tidak boleh muncul sebentar lalu hilang, atau menetap kalau gagal muat).
+    if (_token != null) return [];
     return _messagesByRoom.putIfAbsent(
       room.id,
       () => List.from(DummyData.messagesFor(room)),
@@ -930,7 +984,9 @@ class AppState extends ChangeNotifier {
       await _terangiPesan(room.id, msgs);
       _messagesByRoom[room.id] = msgs;
       _trackLastMessageId(room.id, msgs);
-      _lastSeen[room.id] = DateTime.now();
+      // Pakai jam pesan terakhir (jam server), bukan jam HP: kalau jam HP
+      // lebih lambat, pesan yang sudah dibaca dianggap baru di refresh lalu.
+      _lastSeen[room.id] = msgs.isEmpty ? DateTime.now() : msgs.last.createdAt;
       _unreadByRoom.remove(room.id);
       _saveMessages(room.id);
       _offline = false;
@@ -949,7 +1005,7 @@ class AppState extends ChangeNotifier {
   }) async {
     final t = text.trim();
     if (t.isEmpty && attachmentBytes == null) return true;
-    final msgs = messagesFor(room);
+    final msgs = _messagesByRoom.putIfAbsent(room.id, () => []);
     final teksPesan = t.isNotEmpty ? t : 'Mengirim lampiran';
 
     if (_useApi) {
@@ -988,7 +1044,8 @@ class AppState extends ChangeNotifier {
         // Kirim gagal → kalau token mati, sesi diakhiri;
         // kalau server mati dan ada lampiran, tidak bisa disimpan lokal.
         _handleApiError(e);
-        if (e.statusCode == 401 || attachmentBytes != null) return false;
+        // Server menjawab tapi menolak: jangan pura-pura terkirim secara lokal.
+        if (e.statusCode != null || attachmentBytes != null) return false;
       }
     }
 
@@ -1071,9 +1128,17 @@ class AppState extends ChangeNotifier {
       }
       if (!ditambah) return;
       _trackLastMessageId(roomId, fresh);
+      // Room ini sedang terbuka: pesan yang baru masuk sudah terlihat, jangan
+      // ditandai belum dibaca saat daftar room di-refresh < 5 detik kemudian.
+      _lastSeen[roomId] = list.last.createdAt;
       _saveMessages(roomId);
       notifyListeners();
     } on ApiException catch (e) {
+      // Dikeluarkan dari room / room dihapus: berhenti menanyakan.
+      if (e.statusCode == 403 || e.statusCode == 404) {
+        stopPolling();
+        return;
+      }
       _handleApiError(e);
     }
   }
@@ -1106,6 +1171,9 @@ class AppState extends ChangeNotifier {
 
   // Versi offline memakai nama contoh; versi online diambil dari API.
   List<RoomMember> membersFor(ChatRoom room) {
+    final ada = _membersByRoom[room.id];
+    if (ada != null) return ada;
+    if (_token != null) return [];
     return _membersByRoom.putIfAbsent(
       room.id,
       () => const [
@@ -1129,18 +1197,21 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> kickMember(ChatRoom room, RoomMember member) async {
+  // Return false bila server menolak/menolaknya (anggota tidak dikeluarkan).
+  Future<bool> kickMember(ChatRoom room, RoomMember member) async {
     if (_useApi) {
       try {
         await _api!.kick(_token!, room.id, member.id);
-      } on ApiException {
-        _offline = true;
+      } on ApiException catch (e) {
+        _handleApiError(e);
+        return false;
       }
     }
     _membersByRoom[room.id]?.removeWhere((m) => m.id == member.id);
     notifyListeners();
     // jumlah anggota di daftar room ikut berubah
     if (_useApi) unawaited(refreshRooms(silent: true));
+    return true;
   }
 
   // Deteksi pesan baru di room yang tidak sedang dibuka: naikkan badge
@@ -1150,6 +1221,10 @@ class AppState extends ChangeNotifier {
     for (final r in list) {
       final at = r.lastAt;
       if (at == null || r.lastSenderId == null) continue;
+      if (!_sigapUnread) {
+        _lastSeen[r.room.id] = at;
+        continue;
+      }
 
       final dariSaya = '${r.lastSenderId}' == userId;
       final sudahDilihat =
@@ -1187,6 +1262,7 @@ class AppState extends ChangeNotifier {
         ));
       }
     }
+    _sigapUnread = true;
   }
 
   @override

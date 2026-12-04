@@ -259,6 +259,31 @@ class E2eFlowTest extends TestCase
         $this->assertStringNotContainsString('perpus', $tersimpan[0]);
     }
 
+    public function test_pesan_validasi_daftar_berbahasa_indonesia(): void
+    {
+        $this->akun('Andrian', '2401020157');
+
+        // NIM & email sudah dipakai: pesannya untuk pengguna, bukan bawaan Inggris.
+        $duplikat = $this->postJson('/api/register', [
+            'name' => 'Peniru',
+            'email' => '2401020157@sampel.ac.id',
+            'nim' => '2401020157',
+            'password' => 'password123',
+        ])->assertStatus(422);
+        $this->assertStringContainsString(
+            'NIM ini sudah terdaftar. Login saja, atau pakai NIM lain.',
+            $duplikat->json('message'),
+        );
+        $this->assertStringNotContainsString('has already been taken', $duplikat->json('message'));
+
+        $this->postJson('/api/register', [
+            'name' => 'Budi',
+            'email' => 'budi@sampel.ac.id',
+            'nim' => '2101020099',
+            'password' => 'abc',
+        ])->assertStatus(422)->assertJsonPath('message', 'Password minimal 6 karakter.');
+    }
+
     public function test_tamu_hanya_melihat_room_yang_mengizinkan_tamu(): void
     {
         $a = $this->akun('Andrian', '2401020157');
@@ -309,6 +334,12 @@ class E2eFlowTest extends TestCase
             ->getJson("/api/rooms/{$terbuka['id']}/keys")
             ->assertOk()
             ->assertJsonPath('has_key', false);
+        // Tamu yang masih menunggu kunci (baris penanda, envelope NULL) tidak
+        // boleh menyegel amplop untuk orang lain.
+        $amplopSampah = base64_encode(random_bytes(108));
+        $this->actingAs($tamuUser, 'sanctum')
+            ->postJson("/api/rooms/{$terbuka['id']}/keys/{$a['user']->id}", ['envelope' => $amplopSampah])
+            ->assertForbidden();
         $this->actingAs($a['user'], 'sanctum')->getJson('/api/rooms')
             ->assertJsonPath('rooms.1.e2e.pending.0.user_id', $tamuUser->id);
 

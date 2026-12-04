@@ -162,7 +162,10 @@ class KeyController extends Controller
     public function beri(Request $request, Room $room, string $userId): JsonResponse
     {
         $user = $request->user();
-        if (! $room->keys()->where('user_id', $user->id)->exists()) {
+        // Wajib benar-benar memegang kunci (punya amplop). Baris penanda
+        // "menunggu kunci" (envelope NULL) tidak dihitung - kalau dihitung,
+        // tamu baru di room terbuka bisa menimpa amplop anggota lain.
+        if (! $room->keys()->where('user_id', $user->id)->whereNotNull('envelope')->exists()) {
             return response()->json(['message' => 'Kamu belum memegang kunci room ini'], 403);
         }
 

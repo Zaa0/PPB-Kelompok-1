@@ -60,6 +60,10 @@ class MessageController extends Controller
             'file' => ['nullable', 'file', 'max:10240'],
         ], [
             'text.regex' => 'Room ini terenkripsi: pesan harus dikirim dalam keadaan terenkripsi.',
+            'text.required_without' => 'Pesan tidak boleh kosong.',
+            'text.max' => 'Pesan terlalu panjang (maksimal 8000 karakter).',
+            'file.max' => 'Ukuran file maksimal 10 MB.',
+            'file.uploaded' => 'File gagal diunggah. Coba file yang lebih kecil.',
         ]);
 
         // Hapus auto-join: keanggotaan hanya lewat kode undangan / DM.

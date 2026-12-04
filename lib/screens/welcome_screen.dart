@@ -16,21 +16,30 @@ Color _brandInk(BuildContext context) {
 }
 
 // Masuk sebagai guest: online pakai API, offline pakai sesi lokal.
+// Penanda statis: tombol guest ada di dua layar, dan tidak boleh ditekan dua
+// kali (tiap tekan membuat satu akun tamu baru di server).
+bool _guestSibuk = false;
+
 Future<void> _enterGuest(BuildContext context) async {
+  if (_guestSibuk) return;
+  _guestSibuk = true;
   final app = context.read<AppState>();
   try {
     await app.startGuestSession();
   } on ApiException catch (e) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(e.message),
-        backgroundColor: const Color(0xFFEF4444),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: const Color(0xFFEF4444),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+      );
+    }
     return;
+  } finally {
+    _guestSibuk = false;
   }
   if (!context.mounted) return;
   Navigator.pushReplacement(
@@ -53,20 +62,6 @@ class WelcomeScreen extends StatelessWidget {
       backgroundColor: const Color(0xFF1E3A8A),
       body: Stack(
         children: [
-          // Tombol pengaturan di layar awal: alamat server harus bisa diubah
-          // SEBELUM login (misal saat ganti ke alamat tunnel di kampus).
-          SafeArea(
-            child: Align(
-              alignment: Alignment.topRight,
-              child: IconButton(
-                tooltip: 'Pengaturan (alamat server)',
-                icon: const Icon(Icons.settings_outlined, color: Colors.white70),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const Scaffold(body: SettingsBody())),
-                ),
-              ),
-            ),
-          ),
           SafeArea(
             child: LayoutBuilder(
           builder: (context, constraints) {
@@ -138,6 +133,27 @@ class WelcomeScreen extends StatelessWidget {
             );
           },
         ),
+          ),
+          // Tombol pengaturan di layar awal: alamat server harus bisa diubah
+          // SEBELUM login (misal saat ganti ke alamat tunnel di kampus).
+          // Harus anak TERAKHIR Stack - kalau di awal ia tertutup isi halaman
+          // dan sentuhan tidak pernah sampai ke tombol.
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topRight,
+              child: IconButton(
+                tooltip: 'Pengaturan (alamat server)',
+                icon: const Icon(Icons.settings_outlined, color: Colors.white70),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => Scaffold(
+                      appBar: AppBar(title: const Text('Pengaturan')),
+                      body: const SettingsBody(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
         ],
       ),

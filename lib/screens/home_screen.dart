@@ -146,13 +146,15 @@ class _HomeScreenState extends State<HomeScreen>
   // ── Chat pribadi: cari mahasiswa lewat NIM lalu mulai percakapan ──
   void _chatPribadiDialog() {
     final nimCtrl = TextEditingController();
+    // Status dialog disimpan di luar builder: builder dipanggil ulang setiap
+    // kali setDlg, variabel lokal di dalamnya akan hilang (hasil cari hilang).
+    NimResult? hasil;
+    bool mencari = false;
+    String? error;
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) {
-          NimResult? hasil;
-          bool mencari = false;
-          String? error;
           Future<void> cari() async {
             setDlg(() {
               mencari = true;
