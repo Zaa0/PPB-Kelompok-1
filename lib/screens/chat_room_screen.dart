@@ -61,11 +61,16 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   @override
   void initState() {
     super.initState();
-    // Ambil pesan & anggota dari API, lalu polling pesan baru tiap 1 detik.
-    _app.startPolling(widget.room);
-    unawaited(_app.loadMessages(widget.room));
-    unawaited(_app.loadMembers(widget.room));
+    // Muat riwayat sebelum polling agar request awal tidak bertumpuk.
+    unawaited(_prepareChat());
     _scrollCtrl.addListener(_onScroll);
+  }
+
+  Future<void> _prepareChat() async {
+    await _app.loadMessages(widget.room);
+    if (!mounted) return;
+    _app.startPolling(widget.room);
+    unawaited(_app.loadMembers(widget.room));
   }
 
   // Pantau posisi user: kalau lagi scroll ke atas, jangan paksa turun.

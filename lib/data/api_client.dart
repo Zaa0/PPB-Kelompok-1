@@ -122,9 +122,9 @@ class ApiClient {
   // Alamat dasar server (dipakai Pengaturan untuk tampilkan/ubah server).
   String get baseUrl => _base;
 
-  // 30 detik: jalur tunnel internet + jaringan HP bisa lambat; 10 detik
-  // terlalu ketat sampai app keliru dianggap offline.
-  static const _timeout = Duration(seconds: 30);
+  // 10 detik: cukup untuk jaringan LAN/kampus tanpa membuat aplikasi
+  // terasa macet terlalu lama saat ada paket yang terputus.
+  static const _timeout = Duration(seconds: 10);
 
   ApiClient({String? baseUrl, http.Client? client})
       : _base = baseUrl ?? apiBaseUrl(),

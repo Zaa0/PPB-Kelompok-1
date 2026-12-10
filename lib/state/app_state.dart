@@ -75,6 +75,8 @@ class AppState extends ChangeNotifier {
   Timer? _pollTimer;
   Timer? _roomsTimer;
   Timer? _bannerTimer;
+  bool _pollInFlight = false;
+  bool _roomsRefreshInFlight = false;
   String? _lastRoomsSig; // penanda perubahan daftar room (perf)
 
   // Chat yang di-pin ditaruh paling atas (urutan lain tidak berubah).
@@ -928,7 +930,8 @@ class AppState extends ChangeNotifier {
 
   // Ambil ulang daftar room dari API (dipakai juga setelah kick/ubah data).
   Future<void> refreshRooms({bool silent = false}) async {
-    if (_api == null || _token == null) return;
+    if (_api == null || _token == null || _roomsRefreshInFlight) return;
+    _roomsRefreshInFlight = true;
     if (!silent) {
       _loadingRooms = true;
       notifyListeners();
@@ -979,6 +982,7 @@ class AppState extends ChangeNotifier {
     } on ApiException catch (e) {
       _handleApiError(e);
     } finally {
+      _roomsRefreshInFlight = false;
       _loadingRooms = false;
       // Rebuild hanya kalau ada perubahan data, bukan tiap siklus refresh.
       if (berubah || !silent || _banner != null) notifyListeners();
@@ -1322,6 +1326,7 @@ class AppState extends ChangeNotifier {
   // ── Polling: ambil pesan baru tiap 1 detik selama chat dibuka ──
 
   void startPolling(ChatRoom room) {
+    if (_openRoomId == room.id && _pollTimer?.isActive == true) return;
     _pollTimer?.cancel();
     _openRoomId = room.id;
     if (_api == null || _token == null) return;
@@ -1335,14 +1340,21 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _poll(String roomId) async {
-    if (_api == null || _token == null || _messagesByRoom[roomId] == null) return;
-    if (menungguKunci(roomId)) {
-      // Chat terbuka tapi kunci belum diterima: tanya server tiap beberapa
-      // detik, begitu amplopnya datang pesan langsung bisa dibaca.
-      await _ambilAmplopBilaAda(roomId);
-      if (menungguKunci(roomId)) return;
+    // Jangan membuat request chat bertumpuk kalau server atau jaringan lambat.
+    // Tetap coba meski sempat _offline agar chat langsung pulih begitu
+    // koneksi kembali tanpa menunggu siklus refreshRooms (5 detik).
+    if (_pollInFlight || _openRoomId != roomId ||
+        _api == null || _token == null || _messagesByRoom[roomId] == null) {
+      return;
     }
+    _pollInFlight = true;
     try {
+      if (menungguKunci(roomId)) {
+        // Chat terbuka tapi kunci belum diterima: tanya server tiap beberapa
+        // detik, begitu amplopnya datang pesan langsung bisa dibaca.
+        await _ambilAmplopBilaAda(roomId);
+        if (menungguKunci(roomId)) return;
+      }
       final after = _lastMessageId[roomId];
       final sinkron = _sinkronPesan[roomId];
       final hasil = await _api!.syncMessages(
@@ -1353,13 +1365,22 @@ class AppState extends ChangeNotifier {
             ? null
             : sinkron.subtract(const Duration(seconds: 2)).millisecondsSinceEpoch ~/ 1000,
       );
+      // Abaikan respons lama jika pengguna sudah menutup/pindah room.
+      if (_openRoomId != roomId) return;
+      final pulih = _offline;
+      _offline = false;
+      _gagalBeruntun = 0;
       final fresh = hasil.baru;
       final ubah = hasil.ubah;
-      if (fresh.isEmpty && ubah.isEmpty) return;
+      if (fresh.isEmpty && ubah.isEmpty) {
+        if (pulih) notifyListeners();
+        return;
+      }
       // E2E: pesan dari server dibaca kembali di perangkat.
       await _terangiPesan(roomId, fresh);
       await _terangiPesan(roomId, ubah);
-      final list = _messagesByRoom[roomId]!;
+      final list = _messagesByRoom[roomId];
+      if (list == null || _openRoomId != roomId) return;
       var berubah = false;
       for (final u in ubah) {
         final i = list.indexWhere((m) => m.id == u.id);
@@ -1379,17 +1400,20 @@ class AppState extends ChangeNotifier {
       _trackLastMessageId(roomId, fresh);
       _catatSinkron(roomId, [...fresh, ...ubah]);
       // Room ini sedang terbuka: pesan yang baru masuk sudah terlihat, jangan
-      // ditandai belum dibaca saat daftar room di-refresh < 5 detik kemudian.
+      // ditandai belum dibaca saat daftar room di-refresh.
       _lastSeen[roomId] = list.last.createdAt;
       _saveMessages(roomId);
       notifyListeners();
     } on ApiException catch (e) {
+      if (_openRoomId != roomId) return;
       // Dikeluarkan dari room / room dihapus: berhenti menanyakan.
       if (e.statusCode == 403 || e.statusCode == 404) {
         stopPolling();
         return;
       }
       _handleApiError(e);
+    } finally {
+      _pollInFlight = false;
     }
   }
 
