@@ -250,6 +250,10 @@ void main() {
       expect(repo.session, {
         'isGuest': false,
         'displayName': 'Yuza',
+        'realName': 'User',
+        'nim': '',
+        'token': null,
+        'userId': 'me',
       });
       expect(repo.messages['1']!.last['text'], 'cek simpan');
     });
