@@ -4,6 +4,10 @@ Aplikasi chat kampus untuk diskusi dan berbagi informasi antar mahasiswa **UMRAH
 
 Tugas kelompok mata kuliah Pemrograman Perangkat Bergerak, Teknik Informatika, Universitas Maritim Raja Ali Haji (UMRAH).
 
+## Status
+
+Phase 3 - integrasi API. Belum final.
+
 ## Kelompok 1
 
 | Nama | NIM | Peran |
