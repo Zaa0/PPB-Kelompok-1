@@ -21,12 +21,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::delete('/me/avatar', [AuthController::class, 'hapusAvatar']);
     Route::post('/logout', [AuthController::class, 'logout']);
 
-    // Enkripsi end-to-end: identitas akun & amplop kunci room.
-    Route::get('/me/keys', [KeyController::class, 'identitasSaya']);
-    Route::put('/me/keys', [KeyController::class, 'daftarkanIdentitas']);
+    // Enkripsi end-to-end: ambil kunci enkripsi room (khusus anggota).
     Route::get('/rooms/{room}/keys', [KeyController::class, 'kunciRoom']);
-    Route::post('/rooms/{room}/keys/init', [KeyController::class, 'mulai']);
-    Route::post('/rooms/{room}/keys/{user}', [KeyController::class, 'beri']);
 
     // Chat pribadi: cari mahasiswa lewat NIM lalu mulai/buka percakapan.
     Route::get('/users/by-nim/{nim}', [AuthController::class, 'findByNim']);

@@ -114,7 +114,7 @@ mysql -u root -e "CREATE DATABASE IF NOT EXISTS unitalk CHARACTER SET utf8mb4"
 # 2. Siapkan backend
 cd backend
 composer install
-copy .env.example .env          # atur DB_DATABASE=unitalk, user root
+copy .env.example .env          # jika .env belum ada; sesuaikan DB_USERNAME/DB_PASSWORD MySQL
 php artisan key:generate
 php artisan migrate:fresh --seed   # PERHATIAN: menghapus isi database lalu mengisi data demo
 php artisan serve --host=0.0.0.0 --port=8000
@@ -141,8 +141,8 @@ Mode Guest tidak perlu akun: tekan "Masuk sebagai Guest".
 
 ```bash
 flutter pub get
-flutter run -d chrome          # web (API ke http://localhost:8000)
-flutter run                    # emulator Android (API ke http://10.0.2.2:8000)
+flutter run -d chrome
+flutter run --dart-define=API_URL=http://10.0.2.2:8000/api  # emulator Android
 ```
 
 Demo dengan HP fisik (satu WiFi/hotspot dengan laptop):

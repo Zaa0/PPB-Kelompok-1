@@ -165,7 +165,7 @@ class MessageController extends Controller
     {
         // Room yang sudah terenkripsi (dan semua chat pribadi) hanya menerima
         // teks terenkripsi - server menolak menyimpan pesan polos di situ.
-        $wajibTerenkripsi = $room->category === 'pribadi' || $room->keys()->exists();
+        $wajibTerenkripsi = $room->category === 'pribadi' || ! empty($room->e2e_key);
 
         $aturanTeks = [
             $wajib ? 'required' : 'nullable', 'string', 'max:8000',

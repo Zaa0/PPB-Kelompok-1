@@ -111,23 +111,29 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
     // Input hanya dikosongkan kalau benar-benar terkirim; kalau gagal, teks &
     // lampiran tetap ada supaya tinggal tekan kirim sekali lagi.
     final dibalas = _balas;
-    final sukses = await _app.sendMessage(
-      widget.room,
-      text,
-      attachmentBytes: _attachmentBytes,
-      attachmentName: _attachmentName,
-      replyTo: dibalas?.isDeleted == true ? null : dibalas,
-    );
+    var sukses = false;
+    try {
+      sukses = await _app.sendMessage(
+        _roomIni(_app),
+        text,
+        attachmentBytes: _attachmentBytes,
+        attachmentName: _attachmentName,
+        replyTo: dibalas?.isDeleted == true ? null : dibalas,
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          if (sukses) {
+            _attachmentBytes = null;
+            _attachmentName = null;
+            _balas = null;
+          }
+        });
+      }
+    }
     if (!mounted) return;
     if (sukses) _msgCtrl.clear();
-    setState(() {
-      _sending = false;
-      if (sukses) {
-        _attachmentBytes = null;
-        _attachmentName = null;
-        _balas = null;
-      }
-    });
     if (!sukses) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Pesan gagal terkirim, coba lagi')),
@@ -446,7 +452,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   }
 
   Widget _buildBody(AppState app) {
-    final messages = app.messagesFor(widget.room);
+    final roomIni = _roomIni(app);
+    final messages = app.messagesFor(roomIni);
     return Column(
       children: [
         // Guest banner
@@ -493,7 +500,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             ),
           ),
         // Pengumuman yang di-pin admin: selalu terlihat di atas chat.
-        if (_roomIni(app).pinned case final pin?)
+        if (roomIni.pinned case final pin?)
           _PinBanner(pin: pin, onTap: _bukaInfo),
         // Messages
         Expanded(
@@ -543,9 +550,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
           ),
         ),
         // Input
-        if (app.canPostIn(widget.room) && app.menungguKunci(widget.room.id))
-          _buildTungguKunciBar()
-        else if (app.canPostIn(widget.room))
+        if (app.canPostIn(roomIni))
           Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -602,7 +607,7 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
   void _menuPesan(ChatMessage msg, AppState app) {
     final milikSaya = msg.isSentBy(app.userId);
     final admin = app.isAdmin(widget.room);
-    final bisaKirim = app.canPostIn(widget.room) && !app.menungguKunci(widget.room.id);
+    final bisaKirim = app.canPostIn(widget.room);
     final sudahPin = _roomIni(app).pinned?.id == msg.id;
     final merah = Theme.of(context).colorScheme.error;
 
@@ -959,61 +964,47 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
                 ValueListenableBuilder<TextEditingValue>(
                   valueListenable: _msgCtrl,
                   builder: (context, value, _) {
-                    final adaTeks = value.text.trim().isNotEmpty || _sending;
-                    // Kosong: tombol jadi mikrofon (rekam voice note) -
-                    // hanya di HP; di desktop/web tetap tombol kirim.
+                    final adaKonten =
+                        value.text.trim().isNotEmpty || _attachmentBytes != null;
                     final bisaRekam = !kIsWeb &&
                         (defaultTargetPlatform == TargetPlatform.android ||
                             defaultTargetPlatform == TargetPlatform.iOS);
-                    return Tooltip(
-                      message: adaTeks ? 'Kirim pesan' : 'Rekam voice note',
-                      child: GestureDetector(
-                        onTap: adaTeks || !bisaRekam
-                            ? _sendMessage
-                            : _mulaiRekam,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            gradient: adaTeks
-                                ? const LinearGradient(
-                                    colors: [
-                                      Color(0xFF1E3A8A),
-                                      Color(0xFF3B82F6),
-                                    ],
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                  )
-                                : null,
-                            color: adaTeks ? null : Colors.grey.shade300,
-                            shape: BoxShape.circle,
-                          ),
-                          child: _sending
-                              ? const Padding(
-                                  padding: EdgeInsets.all(11),
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 180),
-                                  transitionBuilder: (child, anim) =>
-                                      ScaleTransition(scale: anim, child: child),
-                                  child: Icon(
-                                    adaTeks
-                                        ? Icons.send_rounded
-                                        : Icons.keyboard_voice_rounded,
-                                    key: ValueKey(adaTeks),
-                                    color: adaTeks
-                                        ? Colors.white
-                                        : Colors.grey.shade500,
-                                    size: 20,
-                                  ),
-                                ),
-                        ),
+                    final ikon = adaKonten || !bisaRekam
+                        ? Icons.send_rounded
+                        : Icons.keyboard_voice_rounded;
+                    return IconButton(
+                      tooltip: adaKonten
+                          ? 'Kirim pesan'
+                          : bisaRekam
+                              ? 'Rekam voice note'
+                              : 'Tulis pesan untuk mengirim',
+                      onPressed: _sending
+                          ? null
+                          : adaKonten
+                              ? _sendMessage
+                              : bisaRekam
+                                  ? _mulaiRekam
+                                  : null,
+                      style: IconButton.styleFrom(
+                        backgroundColor: adaKonten
+                            ? const Color(0xFF2563EB)
+                            : Colors.grey.shade300,
+                        foregroundColor:
+                            adaKonten ? Colors.white : Colors.grey.shade600,
+                        fixedSize: const Size(48, 48),
+                        padding: EdgeInsets.zero,
+                        shape: const CircleBorder(),
                       ),
+                      icon: _sending
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Icon(ikon, size: 20),
                     );
                   },
                 ),
@@ -1098,47 +1089,6 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  // Chat sudah terenkripsi tapi kunci room belum sampai ke perangkat ini
-  // (baru gabung): tunggu anggota yang sudah ada mengirimkan kuncinya.
-  Widget _buildTungguKunciBar() {
-    final gelap = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-      decoration: BoxDecoration(
-        color: gelap ? UniTalkChatTheme.darkSidebar : UniTalkChatTheme.lightSidebar,
-        border: Border(
-          top: BorderSide(
-            color: gelap ? UniTalkChatTheme.darkBorder : UniTalkChatTheme.lightBorder,
-          ),
-        ),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              'Menunggu kunci enkripsi dari anggota room… Chat terenkripsi '
-              'end-to-end bisa dibuka setelah kuncinya diterima.',
-              style: TextStyle(
-                fontSize: 12.5,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

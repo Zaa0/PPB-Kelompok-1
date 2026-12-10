@@ -1,4 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:project_pertama/data/api_client.dart';
 import 'package:project_pertama/data/app_repository.dart';
 import 'package:project_pertama/models/app_data.dart';
 import 'package:project_pertama/state/app_state.dart';
@@ -21,12 +24,23 @@ class _MemoryRepo implements AppRepository {
     return SessionData(
       isGuest: s['isGuest'] as bool,
       displayName: s['displayName'] as String,
+      realName: s['realName'] as String?,
+      nim: s['nim'] as String?,
+      token: s['token'] as String?,
+      userId: s['userId'] as String?,
     );
   }
 
   @override
   Future<void> saveSession(SessionData s) async {
-    session = {'isGuest': s.isGuest, 'displayName': s.displayName};
+    session = {
+      'isGuest': s.isGuest,
+      'displayName': s.displayName,
+      'realName': s.realName,
+      'nim': s.nim,
+      'token': s.token,
+      'userId': s.userId,
+    };
   }
 
   @override
@@ -263,6 +277,36 @@ void main() {
 
       expect(await app.lookupAccountName('fitri@kampus.ac.id'), 'Fitri');
       expect(await app.lookupAccountName('lain@kampus.ac.id'), isNull);
+    });
+
+    test('sesi online gagal jaringan tidak membuat pesan centang-1 palsu', () async {
+      final repo = _MemoryRepo();
+      await repo.saveSession(const SessionData(
+        isGuest: false,
+        displayName: 'Yuza',
+        token: 'token-valid',
+        userId: '1',
+      ));
+      final apiMati = ApiClient(
+        baseUrl: 'http://test.local/api',
+        client: MockClient((_) async => throw http.ClientException('offline')),
+      );
+      final app = AppState(repository: repo, api: apiMati);
+      await app.restore();
+      const room = ChatRoom(
+        id: '10',
+        name: 'Tes',
+        category: 'matkul',
+        lastMessage: '',
+        lastTime: '',
+        unreadCount: 0,
+      );
+
+      final ok = await app.sendMessage(room, 'halo server');
+
+      expect(ok, isFalse);
+      expect(app.messagesFor(room), isEmpty);
+      app.dispose();
     });
   });
 }

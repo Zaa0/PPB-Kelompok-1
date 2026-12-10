@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:cryptography/cryptography.dart';
+import 'package:cryptography/dart.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -12,6 +15,9 @@ import 'theme/chat_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (kIsWeb && Uri.base.scheme == 'http') {
+    Cryptography.instance = DartCryptography.defaultInstance;
+  }
   runApp(UniTalkApp(state: await _loadAppState()));
 }
 

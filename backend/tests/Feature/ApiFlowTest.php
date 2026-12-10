@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Support\E2e;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -88,16 +89,19 @@ class ApiFlowTest extends TestCase
             'code' => strtolower($room['invite_code']),
         ])->assertOk();
 
-        // B kirim pesan lalu otomatis jadi anggota.
+        $kunci = base64_decode($room['e2e']['key'], true);
+        $sandi = E2e::enkripPesan('halo', $kunci);
+
+        // B kirim pesan terenkripsi.
         $msg = $this->actingAs($b['user'], 'sanctum')->postJson("/api/rooms/{$room['id']}/messages", [
-            'text' => 'halo',
+            'text' => $sandi,
         ])->assertCreated()->json('message');
 
         $this->assertSame('B', $msg['sender_name']);
 
         $this->actingAs($a['user'], 'sanctum')->getJson("/api/rooms/{$room['id']}/messages")
             ->assertOk()
-            ->assertJsonFragment(['text' => 'halo']);
+            ->assertJsonFragment(['text' => $sandi]);
 
         // Polling pakai ?after= — pesan baru saja.
         $this->actingAs($b['user'], 'sanctum')->getJson("/api/rooms/{$room['id']}/messages?after={$msg['id']}")
@@ -135,11 +139,12 @@ class ApiFlowTest extends TestCase
         ])->assertForbidden();
 
         // Guest tidak bisa posting di room biasa, tapi boleh di allow_guest.
+        $kunciTopik = base64_decode($roomTopik['e2e']['key'], true);
         $this->actingAs($g['user'], 'sanctum')->postJson("/api/rooms/{$roomBiasa['id']}/messages", [
             'text' => 'hai',
         ])->assertForbidden();
         $this->actingAs($g['user'], 'sanctum')->postJson("/api/rooms/{$roomTopik['id']}/messages", [
-            'text' => 'hai',
+            'text' => E2e::enkripPesan('hai', $kunciTopik),
         ])->assertCreated();
 
         // Non-admin tidak bisa kick.
@@ -171,8 +176,9 @@ class ApiFlowTest extends TestCase
         $this->actingAs($b['user'], 'sanctum')
             ->postJson('/api/rooms/join', ['code' => $room['invite_code']])
             ->assertOk();
+        $kunci = base64_decode($room['e2e']['key'], true);
         $this->actingAs($b['user'], 'sanctum')
-            ->postJson("/api/rooms/{$room['id']}/messages", ['text' => 'halo'])
+            ->postJson("/api/rooms/{$room['id']}/messages", ['text' => E2e::enkripPesan('halo', $kunci)])
             ->assertCreated();
 
         $this->actingAs($a['user'], 'sanctum')->postJson("/api/rooms/{$room['id']}/kick", [

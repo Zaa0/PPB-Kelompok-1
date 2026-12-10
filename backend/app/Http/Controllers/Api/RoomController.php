@@ -6,7 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\RoomResource;
 use App\Models\Room;
 use App\Models\User;
-use App\Support\RoomAccess;
+use App\Support\E2e;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -14,10 +14,8 @@ class RoomController extends Controller
 {
     // Relasi yang dibutuhkan RoomResource; harus selalu dimuat bersama room.
     private const MUAT = [
-        'members:id,public_key,name,alias',
+        'members:id,name,alias',
         'lastMessage.sender:id,name,alias',
-        'keys:id,room_id,user_id,envelope',
-        'keys.user:id,public_key',
     ];
 
     public function index(Request $request): JsonResponse
@@ -56,6 +54,7 @@ class RoomController extends Controller
             'description' => $data['description'] ?? null,
             'category' => $data['category'],
             'invite_code' => $this->newInviteCode(),
+            'e2e_key' => E2e::buatKunciRoom(),
             // Room topik bebas otomatis boleh diisi guest, sama seperti konsep app.
             'allow_guest' => $data['category'] === 'topik',
             'created_by' => $request->user()->id,
@@ -128,12 +127,17 @@ class RoomController extends Controller
                 'name' => 'Chat Pribadi',
                 'category' => 'pribadi',
                 'invite_code' => bin2hex(random_bytes(32)),
-                    'allow_guest' => false,
+                'e2e_key' => E2e::buatKunciRoom(),
+                'allow_guest' => false,
                 'created_by' => $request->user()->id,
             ]);
             $room->members()->attach([$request->user()->id, $lawan->id]);
         } else {
             $room->members()->syncWithoutDetaching([$request->user()->id, $lawan->id]);
+            if (! $room->e2e_key) {
+                $room->e2e_key = E2e::buatKunciRoom();
+                $room->save();
+            }
         }
 
         return response()->json([

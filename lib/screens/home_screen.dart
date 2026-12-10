@@ -206,6 +206,11 @@ class _HomeScreenState extends State<HomeScreen>
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(content: Text(e.message)),
               );
+            } catch (_) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Gagal membuka chat pribadi, coba lagi')),
+              );
             }
           }
 
@@ -622,10 +627,14 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Widget _buildChatPane(AppState app) {
-    final room = _selectedRoom;
-    if (room == null) {
+    final selected = _selectedRoom;
+    if (selected == null) {
       return const _EmptyChatPane();
     }
+    final room = app.rooms.firstWhere(
+      (r) => r.id == selected.id,
+      orElse: () => selected,
+    );
     return ChatRoomScreen(
       key: ValueKey(room.id),
       room: room,

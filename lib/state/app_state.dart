@@ -316,7 +316,6 @@ class AppState extends ChangeNotifier {
       _currentUserId = '${me.userId}';
       _offline = false;
       _gagalBeruntun = 0;
-      await _pastikanIdentitas();
       await refreshRooms(silent: true);
     } on ApiException catch (e) {
       _handleApiError(e);
@@ -354,7 +353,11 @@ class AppState extends ChangeNotifier {
     _sigapUnread = false;
     if (!sesiServer) return;
 
-    final idRoom = <String>{..._messagesByRoom.keys, ..._kunciRoom.keys};
+    final idRoom = <String>{
+      ..._messagesByRoom.keys,
+      ..._kunciRoom.keys,
+      ..._rooms.map((r) => r.id),
+    };
     for (final id in idRoom) {
       unawaited(_repo?.saveMessages(id, []));
       unawaited(_repo?.saveSetting('e2e_kunci_$id', ''));
@@ -417,14 +420,12 @@ class AppState extends ChangeNotifier {
       password: password,
     );
     _applyAuth(res);
-    await _pastikanIdentitas(password: password);
     await refreshRooms(silent: true);
   }
 
   Future<void> loginAndStart(String email, String password) async {
     final res = await _api!.login(email: email, password: password);
     _applyAuth(res);
-    await _pastikanIdentitas(password: password);
     await refreshRooms(silent: true);
   }
 
@@ -433,13 +434,13 @@ class AppState extends ChangeNotifier {
       try {
         final res = await _api!.guest();
         _applyAuth(res);
-        await _pastikanIdentitas();
         await refreshRooms(silent: true);
         return;
       } on ApiException catch (e) {
         // Server menjawab dengan error: tampilkan pesannya ke pengguna.
         if (e.statusCode != null) rethrow;
         // Server tidak terjangkau: lanjut ke sesi lokal (mode offline).
+        _offline = true;
       }
     }
     startSession(isGuest: true, userName: 'Guest');
@@ -535,22 +536,13 @@ class AppState extends ChangeNotifier {
 
   bool canPostIn(ChatRoom room) => !_isGuest || room.allowGuest;
 
-  // ── Enkripsi end-to-end (ala WhatsApp) ──
-  // Teks pesan dienkripsi di perangkat dengan kunci room acak. Kunci itu
-  // disegel ("amplop") untuk tiap anggota lewat kunci publik identitasnya,
-  // sehingga server hanya menyimpan sandi + amplop dan tidak bisa membaca
-  // isi pesan. Kunci privat identitas disimpan per akun di perangkat;
-  // cadangannya ada di server dalam keadaan terenkripsi dengan password.
+  // ── Enkripsi pesan (AES-256-GCM per room) ──
+  // Teks pesan dienkripsi di perangkat dengan kunci AES-256 milik room,
+  // sehingga database server hanya menyimpan ciphertext ("enc:v1:...").
+  // Kunci room dibagikan langsung lewat API hanya ke anggota room tersebut.
 
-  Uint8List? _priv; // kunci privat identitas akun yang sedang login
-  Uint8List? _pub;
-  // roomId -> kunci room. Nilai null = sudah dicek, perangkat ini belum
-  // memegang kuncinya (menunggu amplop dari anggota lain).
   final Map<String, Uint8List?> _kunciRoom = {};
-  final Map<String, Uint8List?> _kunciLama = {}; // kunci skema sebelum amplop
-  final Map<String, List<KunciPending>> _pendingRoom = {};
-  final Map<String, String> _previewMentah = {}; // sandi pesan terakhir per room
-  final Map<String, DateTime> _percobaanKunci = {};
+  final Map<String, Uint8List?> _kunciLama = {};
   // Siklus refresh pertama sesudah login: anggap semua pesan yang sudah ada
   // sudah dilihat, jangan munculkan badge/banner/notifikasi untuk pesan lama.
   bool _sigapUnread = false;
@@ -564,42 +556,68 @@ class AppState extends ChangeNotifier {
   String? _avatarUrl; // URL foto profil akun yang login
 
   /// Perangkat ini memegang kunci room: pesan bisa dibaca & dikirim terenkripsi.
-  bool punyaKunci(String roomId) => _kunciRoom[roomId] != null;
-
-  /// Room sudah terenkripsi, tapi perangkat ini belum menerima kunci dari
-  /// anggota lain. Sementara itu pesan tidak bisa dibaca/dikirim.
-  bool menungguKunci(String roomId) {
+  bool punyaKunci(String roomId) {
+    if (_kunciRoom[roomId] != null) return true;
     final i = _rooms.indexWhere((r) => r.id == roomId);
-    final siap = i != -1 && _rooms[i].e2eReady;
-    return siap && !punyaKunci(roomId) && _kunciRoom.containsKey(roomId);
+    return i != -1 && (_rooms[i].e2eKey?.isNotEmpty ?? false);
+  }
+
+  bool menungguKunci(String roomId) => false;
+
+  void _simpanKunciDariRoom(ChatRoom room) {
+    final k = room.e2eKey;
+    if (k == null || k.isEmpty) return;
+    try {
+      final bytes = base64Decode(k);
+      if (bytes.length == 32) {
+        _kunciRoom[room.id] = bytes;
+        unawaited(_repo?.saveSetting('e2e_kunci_${room.id}', k));
+      }
+    } catch (_) {}
   }
 
   Future<Uint8List?> _kunciRoomUntuk(String roomId) async {
-    if (_kunciRoom.containsKey(roomId)) return _kunciRoom[roomId];
-    Uint8List? kunci;
+    final cached = _kunciRoom[roomId];
+    if (cached != null) return cached;
+
+    final i = _rooms.indexWhere((r) => r.id == roomId);
+    if (i != -1 && (_rooms[i].e2eKey?.isNotEmpty ?? false)) {
+      _simpanKunciDariRoom(_rooms[i]);
+      if (_kunciRoom[roomId] != null) return _kunciRoom[roomId];
+    }
+
     final simpan = await _repo?.loadSetting('e2e_kunci_$roomId');
     if (simpan != null && simpan.isNotEmpty) {
       try {
-        kunci = base64Decode(simpan);
+        final bytes = base64Decode(simpan);
+        if (bytes.length == 32) {
+          _kunciRoom[roomId] = bytes;
+          return bytes;
+        }
       } catch (_) {}
     }
-    _kunciRoom[roomId] = kunci;
-    return kunci;
-  }
 
-  Future<void> _simpanKunciRoom(String roomId, Uint8List kunci) async {
-    _kunciRoom[roomId] = kunci;
-    await _repo?.saveSetting('e2e_kunci_$roomId', base64Encode(kunci));
+    if (_api != null && _token != null) {
+      try {
+        final info = await _api!.fetchKunciRoom(_token!, roomId);
+        if (info.key != null && info.key!.isNotEmpty) {
+          final bytes = base64Decode(info.key!);
+          if (bytes.length == 32) {
+            _kunciRoom[roomId] = bytes;
+            unawaited(_repo?.saveSetting('e2e_kunci_$roomId', info.key!));
+            return bytes;
+          }
+        }
+      } on ApiException catch (e) {
+        if (e.statusCode == 401) _handleApiError(e);
+      } catch (_) {}
+    }
+    return null;
   }
 
   void _bersihkanE2E() {
-    _priv = null;
-    _pub = null;
     _kunciRoom.clear();
     _kunciLama.clear();
-    _pendingRoom.clear();
-    _previewMentah.clear();
-    _percobaanKunci.clear();
   }
 
   // Teks siap tampil: sandi didekripsi di perangkat; kalau kuncinya tidak ada
@@ -648,268 +666,12 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // Siapkan kunci identitas akun ini. [password] hanya diketahui saat login
-  // dan dipakai untuk (a) membuka cadangan identitas di perangkat baru serta
-  // (b) mengunggah cadangan terenkripsi supaya login di perangkat lain bisa.
-  Future<void> _pastikanIdentitas({String? password}) async {
-    final repo = _repo;
-    final api = _api;
-    final token = _token;
-    if (repo == null || api == null || token == null || !hasSession) return;
-    try {
-      final uid = userId;
-      final lokal = await repo.loadSetting('e2e_priv_$uid');
-      var identitas = await api.fetchIdentitas(token);
-      Uint8List? priv;
-      var perluDaftar = false;
-
-      if (lokal != null && lokal.isNotEmpty) {
-        priv = base64Decode(lokal);
-        final pubSaya = base64Encode(await E2eCrypto.publikDariPriv(priv));
-        if (identitas.publicKey != null && identitas.publicKey != pubSaya) {
-          // Server mendaftarkan identitas lain untuk akun ini (dibuat di
-          // perangkat lain). Pakai identitas itu kalau bisa dipulihkan.
-          if (identitas.encPriv != null) {
-            priv = await _pulihkanIdentitas(identitas, password);
-          } else {
-            // Identitas lama tanpa cadangan: ganti dengan kunci perangkat ini.
-            perluDaftar = true;
-          }
-        } else if (identitas.encPriv == null && !_isGuest) {
-          perluDaftar = true; // daftarkan + lengkapi cadangannya
-        }
-      } else if (identitas.encPriv != null) {
-        priv = await _pulihkanIdentitas(identitas, password);
-      } else {
-        priv = E2eCrypto.acak(32);
-        perluDaftar = true;
-      }
-      if (priv == null) return; // perlu login dengan password
-
-      if (perluDaftar) {
-        final pub = base64Encode(await E2eCrypto.publikDariPriv(priv));
-        String? encPriv;
-        String? encSalt;
-        if (password != null && !_isGuest) {
-          final salt = E2eCrypto.acak(16);
-          encPriv = await E2eCrypto.bungkusIdentitas(priv, password, salt);
-          encSalt = base64Encode(salt);
-        }
-        try {
-          await api.daftarkanIdentitas(
-            token,
-            publicKey: pub,
-            encPriv: encPriv,
-            encSalt: encSalt,
-          );
-        } on ApiException catch (e) {
-          if (e.statusCode != 409) rethrow;
-          // Perangkat lain lebih dulu mendaftarkan identitas: pakai punyaannya.
-          identitas = await api.fetchIdentitas(token);
-          if (identitas.publicKey != pub) {
-            priv = await _pulihkanIdentitas(identitas, password);
-            if (priv == null) return;
-          }
-        }
-      }
-
-      _priv = priv;
-      _pub = await E2eCrypto.publikDariPriv(priv);
-      await repo.saveSetting('e2e_priv_$uid', base64Encode(priv));
-      notifyListeners();
-    } on ApiException catch (e) {
-      if (e.statusCode == 401) _handleApiError(e);
-      // Gangguan jaringan: dicoba lagi di refresh berikutnya.
-    } catch (_) {
-      // Kripto belum tersedia di platform ini: chat terenkripsi akan menunggu.
-    }
-  }
-
-  // Buka cadangan identitas dengan password. Kalau cadangannya rusak/tidak
-  // cocok, buat identitas baru (server mencabut amplop lama milik akun).
-  // Return null bila password tidak tersedia di perangkat ini.
-  Future<Uint8List?> _pulihkanIdentitas(
-    IdentitasServer identitas,
-    String? password,
-  ) async {
-    final encPriv = identitas.encPriv;
-    final encSalt = identitas.encSalt;
-    if (encPriv == null || encSalt == null) return null;
-    if (password == null) {
-      _keluarDariSesi();
-      return null;
-    }
-    final salt = base64Decode(encSalt);
-    final pulih = await E2eCrypto.bukaIdentitas(encPriv, password, salt);
-    if (pulih != null) return pulih;
-
-    final api = _api;
-    final token = _token;
-    if (api == null || token == null) return null;
-    final baru = E2eCrypto.acak(32);
-    await api.gantiIdentitas(
-      token,
-      publicKey: base64Encode(await E2eCrypto.publikDariPriv(baru)),
-      encPriv: await E2eCrypto.bungkusIdentitas(baru, password, salt),
-      encSalt: encSalt,
-      password: password,
-    );
-    return baru;
-  }
-
-  // Amplop kunci untuk semua room yang saya ikuti: nyalakan enkripsi room
-  // lama, ambil amplop yang menunggu, dan segelkan kunci untuk anggota lain.
-  Future<void> _syncKunci(List<ApiRoom> list) async {
-    if (_api == null || _token == null || !hasSession) return;
-    if (_priv == null) await _pastikanIdentitas();
-    for (final r in list) {
-      if (!r.isMember && !(_isGuest && r.room.allowGuest)) continue;
-      try {
-        await _syncKunciSatu(r.room, r.pendingKeys);
-      } on ApiException catch (e) {
-        if (e.statusCode == 401) {
-          _handleApiError(e);
-          return;
-        }
-        // Gangguan sementara: dicoba lagi di refresh berikutnya.
-      }
-    }
-  }
-
-  Future<void> _syncKunciSatu(ChatRoom room, List<KunciPending> pending) async {
-    _pendingRoom[room.id] = pending;
-    final api = _api;
-    final token = _token;
-    if (api == null || token == null) return;
-
-    // Batasi frekuensi supaya room yang menunggu tidak terus-menerus ditanya.
-    final terakhir = _percobaanKunci[room.id];
-    if (terakhir != null &&
-        DateTime.now().difference(terakhir) < const Duration(seconds: 2)) {
-      return;
-    }
-    _percobaanKunci[room.id] = DateTime.now();
-
-    final kunci = await _kunciRoomUntuk(room.id);
-    if (!room.e2eReady) {
-      // Room belum terenkripsi: anggota pertama yang online menyalakannya.
-      // Kunci dibuat acak di sini; kode undangan tidak berhubungan dengannya.
-      if (_priv == null) return;
-      final baru = E2eCrypto.acak(32);
-      final amplop = {
-        userId: await E2eCrypto.segelKunci(
-          baru,
-          _pub!,
-          E2eCrypto.aadAmplop(room.id, userId),
-        ),
-      };
-      for (final t in pending) {
-        final amplopT = await _segelUntuk(baru, room.id, t);
-        if (amplopT != null) amplop[t.userId] = amplopT;
-      }
-      var kalahBalapan = false;
-      await api.mulaiEnkripsiRoom(
-        token,
-        room.id,
-        amplop,
-        sudahAktif: () => kalahBalapan = true,
-      );
-      if (kalahBalapan) {
-        await _ambilAmplop(room.id);
-        return;
-      }
-      await _simpanKunciRoom(room.id, baru);
-      _tandaiSiap(room.id);
-    } else if (kunci == null) {
-      await _ambilAmplop(room.id);
-    } else if (pending.isNotEmpty) {
-      for (final t in pending) {
-        final amplopT = await _segelUntuk(kunci, room.id, t);
-        if (amplopT == null) continue;
-        await api.beriKunciRoom(token, room.id, t.userId, amplopT);
-      }
-    }
-  }
-
-  Future<String?> _segelUntuk(
-    Uint8List kunci,
-    String roomId,
-    KunciPending penerima,
-  ) async {
-    if (penerima.publicKey.isEmpty) return null;
-    try {
-      return await E2eCrypto.segelKunci(
-        kunci,
-        base64Decode(penerima.publicKey),
-        E2eCrypto.aadAmplop(roomId, penerima.userId),
-      );
-    } catch (_) {
-      return null; // kunci publik penerima tidak valid
-    }
-  }
-
-  void _tandaiSiap(String roomId) {
-    final i = _rooms.indexWhere((r) => r.id == roomId);
-    if (i != -1 && !_rooms[i].e2eReady) {
-      _rooms[i] = _rooms[i].copyWith(e2eReady: true);
-    }
-  }
-
-  // Ambil amplop kunci room untuk saya, lalu buka dengan kunci privat sendiri.
-  Future<void> _ambilAmplop(String roomId) async {
-    final api = _api;
-    final token = _token;
-    final priv = _priv;
-    if (api == null || token == null || priv == null) return;
-    final info = await api.fetchKunciRoom(token, roomId);
-    final amplop = info.amplop;
-    if (amplop == null) return; // belum ada anggota yang mengirimkan
-    final kunci = await E2eCrypto.bukaAmplop(
-      amplop,
-      priv,
-      E2eCrypto.aadAmplop(roomId, userId),
-    );
-    if (kunci == null) return;
-    await _simpanKunciRoom(roomId, kunci);
-    _tandaiSiap(roomId);
-
-    // Pesan yang tadi terkunci dibaca ulang sekarang kuncinya sudah ada.
-    final i = _rooms.indexWhere((r) => r.id == roomId);
-    if (i == -1) return;
-    if (_messagesByRoom[roomId] != null) {
-      await loadMessages(_rooms[i]);
-    } else {
-      final mentah = _previewMentah[roomId];
-      if (mentah != null) {
-        final terang = await teksTampil(roomId, mentah);
-        if (i < _rooms.length && _rooms[i].id == roomId) {
-          _rooms[i] = _rooms[i].copyWith(lastMessage: terang);
-        }
-      }
-      notifyListeners();
-    }
-  }
-
-  // Versi _ambilAmplop yang dibatasi tiap 3 detik (dipanggil dari polling).
-  Future<void> _ambilAmplopBilaAda(String roomId) async {
-    final terakhir = _percobaanKunci[roomId];
-    if (terakhir != null &&
-        DateTime.now().difference(terakhir) < const Duration(seconds: 3)) {
-      return;
-    }
-    _percobaanKunci[roomId] = DateTime.now();
-    try {
-      await _ambilAmplop(roomId);
-    } on ApiException catch (e) {
-      if (e.statusCode == 401) _handleApiError(e);
-    }
-  }
-
   // ── Chat pribadi (cari lawan lewat NIM, semacam add friend) ──
 
   Future<ChatRoom> mulaiChatPribadi(String nim) async {
     final r = await _api!.startDm(_token!, nim);
     final room = r.room;
+    _simpanKunciDariRoom(room);
     final i = _rooms.indexWhere((x) => x.id == room.id);
     if (i != -1) {
       _rooms[i] = room;
@@ -918,12 +680,9 @@ class AppState extends ChangeNotifier {
     }
     _joinedIds.add(room.id);
     _saveRooms();
-    // Chat pribadi langsung terenkripsi: kuncinya disegel untuk saya & lawan.
-    await _syncKunciSatu(room, r.pendingKeys);
-    final siap = _rooms.firstWhere((x) => x.id == room.id);
-    await loadMessages(siap);
+    await loadMessages(room);
     notifyListeners();
-    return siap;
+    return room;
   }
 
   // ── Room ──
@@ -944,19 +703,17 @@ class AppState extends ChangeNotifier {
       final sig = list
           .map(
             (r) =>
-                '${r.room.id}:${r.room.lastMessage}:${r.room.memberCount}:'
-                '${r.lastSenderId}:${r.pinned?.id}',
+                '${r.room.id}:${r.room.name}:${r.room.lastMessage}:${r.room.memberCount}:'
+                '${r.lastSenderId}:${r.pinned?.id}:${r.room.e2eReady}',
           )
           .join('|');
       berubah = sig != _lastRoomsSig;
       _rooms = list.map((r) => r.room).toList();
-      // Enkripsi: siapkan kunci room, lalu preview pesan terakhir dibaca
-      // di perangkat (kunci bisa baru saja diterima dari anggota lain).
-      await _syncKunci(list);
-      _previewMentah.clear();
+      for (final room in _rooms) {
+        _simpanKunciDariRoom(room);
+      }
       for (final r in _rooms) {
         if (!E2eCrypto.adalahTerenkripsi(r.lastMessage)) continue;
-        _previewMentah[r.id] = r.lastMessage;
         final i = _rooms.indexWhere((x) => x.id == r.id);
         _rooms[i] = _rooms[i].copyWith(
           lastMessage: await teksTampil(r.id, r.lastMessage),
@@ -1003,14 +760,13 @@ class AppState extends ChangeNotifier {
         description: description,
         category: category,
       );
+      _simpanKunciDariRoom(r.room);
       _rooms.add(r.room);
       _myRoomIds.add(r.room.id);
-      // Enkripsi room langsung dinyalakan: kunci acak dibuat di sini.
-      await _syncKunciSatu(r.room, r.pendingKeys);
-      final room = _rooms.firstWhere((x) => x.id == r.room.id);
+      _joinedIds.add(r.room.id);
       _saveRooms();
       notifyListeners();
-      return room;
+      return r.room;
     }
 
     // Mock offline (perilaku versi lama).
@@ -1044,6 +800,7 @@ class AppState extends ChangeNotifier {
       try {
         final r = await _api!.joinByCode(_token!, code);
         final room = r.room;
+        _simpanKunciDariRoom(room);
         final i = _rooms.indexWhere((x) => x.id == room.id);
         if (i != -1) {
           _rooms[i] = room;
@@ -1054,10 +811,7 @@ class AppState extends ChangeNotifier {
         if (r.isAdmin) _myRoomIds.add(room.id);
         _saveRooms();
         notifyListeners();
-        // Kunci enkripsi room dikirim anggota yang sudah ada; cek apakah
-        // amplopnya sudah menunggu (misalnya gabung ulang di perangkat lain).
-        await _syncKunciSatu(room, r.pendingKeys);
-        return _rooms.firstWhere((x) => x.id == room.id);
+        return room;
       } on ApiException catch (e) {
         if (e.statusCode == 404) return null;
         rethrow; // error lain ditampilkan di layar
@@ -1116,7 +870,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> loadMessages(ChatRoom room) async {
-    if (!_useApi) return;
+    if (_api == null || _token == null) return;
     try {
       final msgs = await _api!.fetchMessages(_token!, room.id);
       // E2E: pesan ciphertext dari server dibaca kembali di perangkat.
@@ -1149,20 +903,16 @@ class AppState extends ChangeNotifier {
     final msgs = _messagesByRoom.putIfAbsent(room.id, () => []);
     final teksPesan = t.isNotEmpty ? t : 'Mengirim lampiran';
 
-    if (_useApi) {
+    if (_api != null && _token != null) {
       try {
         // Enkripsi end-to-end: teks disandikan di perangkat sebelum dikirim.
-        // Server tidak pernah menerima teks asli - kalau kunci room belum ada,
-        // pesan ditahan (tidak dikirim polos) dan pengguna diminta menunggu.
         var teksKirim = t;
         if (t.isNotEmpty) {
-          var kunci = await _kunciRoomUntuk(room.id);
-          if (kunci == null) {
-            await _syncKunciSatu(room, _pendingRoom[room.id] ?? const []);
-            kunci = await _kunciRoomUntuk(room.id);
+          final kunci = await _kunciRoomUntuk(room.id);
+          if (kunci == null && (room.e2eReady || room.isPribadi)) return false;
+          if (kunci != null) {
+            teksKirim = await E2eCrypto.enkripPesan(t, kunci);
           }
-          if (kunci == null) return false;
-          teksKirim = await E2eCrypto.enkripPesan(t, kunci);
         }
         final m = await _api!.sendMessage(
           _token!,
@@ -1205,15 +955,14 @@ class AppState extends ChangeNotifier {
         _bumpRoomLastMessage(room.id, teksPesan);
         _saveMessages(room.id);
         _offline = false;
-      _gagalBeruntun = 0;
+        _gagalBeruntun = 0;
         notifyListeners();
         return true;
       } on ApiException catch (e) {
-        // Kirim gagal → kalau token mati, sesi diakhiri;
-        // kalau server mati dan ada lampiran, tidak bisa disimpan lokal.
+        // Sesi server gagal mengirim: jangan pura-pura terkirim secara lokal
+        // (centang 1 palsu). Kembalikan false supaya pengguna bisa coba lagi.
         _handleApiError(e);
-        // Server menjawab tapi menolak: jangan pura-pura terkirim secara lokal.
-        if (e.statusCode != null || attachmentBytes != null) return false;
+        return false;
       }
     }
 
@@ -1282,9 +1031,10 @@ class AppState extends ChangeNotifier {
   // Edit isi pesan sendiri. Teks disandikan dulu dengan kunci room.
   Future<bool> editMessage(ChatRoom room, ChatMessage message, String text) async {
     final t = text.trim();
-    if (t.isEmpty || !_useApi) return false;
+    if (t.isEmpty || _api == null || _token == null) return false;
     try {
       final kunci = await _kunciRoomUntuk(room.id);
+      if (kunci == null && (room.e2eReady || room.isPribadi)) return false;
       final teksKirim = kunci == null ? t : await E2eCrypto.enkripPesan(t, kunci);
       final ubah = await _api!.editMessage(_token!, message.id, teksKirim);
       final list = _messagesByRoom[room.id];
@@ -1470,7 +1220,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> loadMembers(ChatRoom room) async {
-    if (!_useApi) return;
+    if (_api == null || _token == null) return;
     try {
       _membersByRoom[room.id] = await _api!.fetchMembers(_token!, room.id);
       _offline = false;

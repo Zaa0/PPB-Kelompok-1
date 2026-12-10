@@ -76,6 +76,7 @@ class ChatRoom {
   final String description; // deskripsi room (kosong kalau tidak ada)
   final ChatMessage? pinned; // pengumuman yang di-pin admin
   final bool e2eReady; // room sudah terenkripsi end-to-end (menurut server)
+  final String? e2eKey; // kunci AES-256 room (base64, khusus anggota)
   final bool allowGuest; // true = guest boleh kirim pesan
   final IconData icon;
   final Color color;
@@ -95,6 +96,7 @@ class ChatRoom {
     this.description = '',
     this.pinned,
     this.e2eReady = false,
+    this.e2eKey,
     this.allowGuest = false,
   });
 
@@ -113,6 +115,7 @@ class ChatRoom {
     ChatMessage? pinned,
     bool lepasPin = false,
     bool? e2eReady,
+    String? e2eKey,
     bool? allowGuest,
   }) {
     return ChatRoom(
@@ -130,6 +133,7 @@ class ChatRoom {
       description: description ?? this.description,
       pinned: lepasPin ? null : (pinned ?? this.pinned),
       e2eReady: e2eReady ?? this.e2eReady,
+      e2eKey: e2eKey ?? this.e2eKey,
       allowGuest: allowGuest ?? this.allowGuest,
     );
   }
@@ -146,6 +150,7 @@ class ChatRoom {
     'inviteCode': inviteCode,
     'description': description,
     'e2eReady': e2eReady,
+    if (e2eKey != null) 'e2eKey': e2eKey,
     'allowGuest': allowGuest,
   };
 
@@ -165,6 +170,7 @@ class ChatRoom {
       inviteCode: (json['inviteCode'] ?? '') as String,
       description: (json['description'] ?? '') as String,
       e2eReady: (json['e2eReady'] ?? false) as bool,
+      e2eKey: json['e2eKey'] as String?,
       allowGuest: (json['allowGuest'] ?? false) as bool,
       icon: iconForCategory(category),
       color: colorForCategory(category),

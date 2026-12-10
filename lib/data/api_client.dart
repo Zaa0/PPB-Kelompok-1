@@ -64,9 +64,6 @@ class ApiRoom {
   final int? lastSenderId;
   final String? lastSenderName;
   final DateTime? lastAt;
-  // Enkripsi end-to-end: anggota yang sudah punya kunci publik tapi masih
-  // menunggu amplop kunci room (harus disegel oleh yang sudah memegang kunci).
-  final List<KunciPending> pendingKeys;
   final ChatMessage? pinned; // pengumuman yang di-pin admin
 
   const ApiRoom({
@@ -76,26 +73,8 @@ class ApiRoom {
     this.lastSenderId,
     this.lastSenderName,
     this.lastAt,
-    this.pendingKeys = const [],
     this.pinned,
   });
-}
-
-// Anggota/tamu yang menunggu amplop kunci room.
-class KunciPending {
-  final String userId;
-  final String publicKey; // base64 kunci publik X25519
-
-  const KunciPending({required this.userId, required this.publicKey});
-}
-
-// Kunci identitas akun seperti yang tersimpan di server.
-class IdentitasServer {
-  final String? publicKey;
-  final String? encPriv; // cadangan kunci privat, terenkripsi dengan password
-  final String? encSalt;
-
-  const IdentitasServer({this.publicKey, this.encPriv, this.encSalt});
 }
 
 // Hasil sinkron pesan: [baru] = pesan baru sejak id terakhir, [ubah] =
@@ -109,10 +88,10 @@ class PesanSinkron {
 // Status kunci sebuah room untuk user sekarang.
 class KunciRoom {
   final bool siap; // room sudah terenkripsi
-  final bool punya; // perangkat ini sudah terdaftar memegang kunci
-  final String? amplop; // amplop kunci untuk saya (belum tentu sudah dibuka)
+  final bool punya; // user berhak memegang kunci
+  final String? key; // kunci AES-256 base64
 
-  const KunciRoom({required this.siap, required this.punya, this.amplop});
+  const KunciRoom({required this.siap, required this.punya, this.key});
 }
 
 class ApiClient {
@@ -222,64 +201,7 @@ class ApiClient {
     await _call('PATCH', 'me', token: token, body: {'alias': alias});
   }
 
-  // ── Enkripsi end-to-end: identitas & amplop kunci room ──
-  // Server hanya menyimpan & meneruskan; kunci privat tidak pernah dikirim.
-
-  Future<IdentitasServer> fetchIdentitas(String token) async {
-    final data = await _call('GET', 'me/keys', token: token);
-    final j = data as Map<String, dynamic>;
-    return IdentitasServer(
-      publicKey: j['public_key'] as String?,
-      encPriv: j['enc_priv'] as String?,
-      encSalt: j['enc_salt'] as String?,
-    );
-  }
-
-  // Daftarkan kunci publik identitas (+ cadangan terenkripsi dengan password
-  // supaya bisa dipakai login di perangkat lain). Kalau akun sudah punya
-  // identitas, server menolak (409); lempar [ApiException] dan panggil
-  // [ditolak] dengan identitas yang terdaftar di server.
-  Future<void> daftarkanIdentitas(
-    String token, {
-    required String publicKey,
-    String? encPriv,
-    String? encSalt,
-    void Function(IdentitasServer terdaftar)? ditolak,
-  }) async {
-    try {
-      await _call('PUT', 'me/keys', token: token, body: {
-        'public_key': publicKey,
-        'enc_priv': ?encPriv,
-        'enc_salt': ?encSalt,
-      });
-    } on ApiException catch (e) {
-      if (e.statusCode == 409 && ditolak != null && e.body != null) {
-        ditolak(IdentitasServer(
-          publicKey: e.body!['public_key'] as String?,
-          encPriv: e.body!['enc_priv'] as String?,
-          encSalt: e.body!['enc_salt'] as String?,
-        ));
-      }
-      rethrow;
-    }
-  }
-
-  // Ganti identitas (dipakai kalau cadangan tidak bisa dibuka); butuh password.
-  Future<void> gantiIdentitas(
-    String token, {
-    required String publicKey,
-    required String encPriv,
-    required String encSalt,
-    required String password,
-  }) async {
-    await _call('PUT', 'me/keys', token: token, body: {
-      'public_key': publicKey,
-      'enc_priv': encPriv,
-      'enc_salt': encSalt,
-      'reset': true,
-      'password': password,
-    });
-  }
+  // ── Enkripsi end-to-end: kunci room ──
 
   Future<KunciRoom> fetchKunciRoom(String token, String roomId) async {
     final data = await _call('GET', 'rooms/$roomId/keys', token: token);
@@ -287,41 +209,8 @@ class ApiClient {
     return KunciRoom(
       siap: j['ready'] == true,
       punya: j['has_key'] == true,
-      amplop: j['envelope'] as String?,
+      key: j['key'] as String?,
     );
-  }
-
-  // Anggota pertama menyalakan enkripsi room. Kalau sudah ada yang lebih
-  // dulu, server menjawab 409 - [sudahAktif] dipanggil supaya pemanggil
-  // tinggal mengambil amplopnya sendiri.
-  Future<void> mulaiEnkripsiRoom(
-    String token,
-    String roomId,
-    Map<String, String> amplop, {
-    void Function()? sudahAktif,
-  }) async {
-    try {
-      await _call('POST', 'rooms/$roomId/keys/init', token: token, body: {
-        'envelopes': amplop,
-      });
-    } on ApiException catch (e) {
-      if (e.statusCode == 409) {
-        sudahAktif?.call();
-        return;
-      }
-      rethrow;
-    }
-  }
-
-  Future<void> beriKunciRoom(
-    String token,
-    String roomId,
-    String userId,
-    String amplop,
-  ) async {
-    await _call('POST', 'rooms/$roomId/keys/$userId', token: token, body: {
-      'envelope': amplop,
-    });
   }
 
   // Cari mahasiswa lain lewat NIM (add friend ala game).
@@ -578,18 +467,13 @@ class ApiClient {
       lastSenderId: last?['sender_id'] == null ? null : (last!['sender_id'] as num).toInt(),
       lastSenderName: last?['sender_name'] as String?,
       lastAt: DateTime.tryParse((last?['created_at'] ?? '') as String)?.toLocal(),
-      pendingKeys: ((j['e2e']?['pending'] ?? const []) as List<dynamic>)
-          .map((e) => KunciPending(
-                userId: '${e['user_id']}',
-                publicKey: (e['public_key'] ?? '') as String,
-              ))
-          .toList(),
       room: ChatRoom(
         id: '${j['id']}',
         // Chat pribadi: judulnya nama lawan bicara, bukan "Chat Pribadi".
         name: (j['peer_name'] ?? j['name'] ?? '') as String,
         category: category,
         e2eReady: j['e2e']?['ready'] == true,
+        e2eKey: j['e2e']?['key'] as String?,
         lastMessage: (last?['text'] ?? j['description'] ?? '') as String,
         lastTime: _shortTime(last?['created_at'] as String?),
         unreadCount: 0,

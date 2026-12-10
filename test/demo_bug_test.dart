@@ -33,8 +33,6 @@ class ApiTiruan extends ApiClient {
       const KunciRoom(siap: false, punya: false);
 
   @override
-
-  @override
   Future<AuthResult> me(String token) async => AuthResult(
         token: token,
         userId: 1,
@@ -44,10 +42,6 @@ class ApiTiruan extends ApiClient {
         email: 'andrian@sampel.ac.id',
         isGuest: false,
       );
-
-  @override
-  Future<IdentitasServer> fetchIdentitas(String token) async =>
-      const IdentitasServer(publicKey: null, encPriv: null, encSalt: null);
 
   @override
   Future<NimResult> findByNim(String token, String nim) async => NimResult(

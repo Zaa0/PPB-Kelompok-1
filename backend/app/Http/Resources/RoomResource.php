@@ -2,8 +2,8 @@
 
 namespace App\Http\Resources;
 
-use Illuminate\Http\Request;
 use App\Support\Pesan;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
@@ -32,34 +32,9 @@ class RoomResource extends JsonResource
             $peerName = $peer?->alias ?? $peer?->name;
         }
 
-        // Enkripsi end-to-end. Room "siap" begitu ada amplop kunci (dibuat
-        // anggota pertama di perangkatnya). "pending" = anggota (atau tamu
-        // yang boleh masuk) yang sudah punya kunci publik tapi belum menerima
-        // amplop; anggota yang sudah memegang kunci menyegelnya untuk mereka.
-        $punyaAmplop = $this->keys->whereNotNull('envelope');
-        $tersegel = $punyaAmplop->pluck('user_id')->all();
-        $siap = $tersegel !== [];
-        $sayaPunya = in_array($user?->id, $tersegel);
-        $pending = [];
-        if (! $siap || $sayaPunya) {
-            $tunggu = [];
-            foreach ($this->members as $m) {
-                if ($m->public_key && ! in_array($m->id, $tersegel)) {
-                    $tunggu[$m->id] = $m->public_key;
-                }
-            }
-            // Tamu yang minta kunci room terbuka (bukan anggota).
-            foreach ($this->keys as $k) {
-                if ($k->envelope === null && $k->user?->public_key) {
-                    $tunggu[$k->user_id] = $k->user->public_key;
-                }
-            }
-            foreach ($tunggu as $uid => $pub) {
-                if ($uid !== $user?->id) {
-                    $pending[] = ['user_id' => $uid, 'public_key' => $pub];
-                }
-            }
-        }
+        $isMember = $user !== null && $this->members->contains('id', $user->id);
+        $boleh = $user !== null && ($isMember || ($this->allow_guest && $user->is_guest));
+        $siap = $this->e2e_key !== null && $this->e2e_key !== '';
 
         return [
             'id' => $this->id,
@@ -73,8 +48,8 @@ class RoomResource extends JsonResource
             'pinned_message' => $this->pesanPin(),
             'e2e' => [
                 'ready' => $siap,
-                'has_key' => $sayaPunya,
-                'pending' => $pending,
+                'has_key' => $siap && $boleh,
+                'key' => $siap && $boleh ? $this->e2e_key : null,
             ],
             'member_count' => $this->members_count ?? $this->members()->count(),
             'members' => $this->members->pluck('id'),
