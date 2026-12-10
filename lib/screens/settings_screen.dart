@@ -202,7 +202,7 @@ class SettingsBody extends StatelessWidget {
     );
   }
 
-  // Dialog ubah alamat server: tulis IP laptop dan port Apache (8080).
+  // Dialog ubah alamat server: tulis IP laptop dan port backend (8000).
   // IP dapat berubah saat pindah jaringan; setelah berhasil, login ulang.
   Future<void> _ubahServer(BuildContext context, AppState app) async {
     final ctrl = TextEditingController(text: app.serverUrl);
@@ -215,8 +215,8 @@ class SettingsBody extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Tulis IP laptop yang menjalankan backend beserta port 8080. '
-              'IP bisa berubah saat pindah jaringan. Contoh: 192.168.101.59:8080.',
+              'Tulis IP laptop yang menjalankan backend beserta port 8000. '
+              'IP bisa berubah saat pindah jaringan. Contoh: 192.168.101.59:8000.',
               style: TextStyle(fontSize: 12.5),
             ),
             const SizedBox(height: 12),
@@ -224,7 +224,7 @@ class SettingsBody extends StatelessWidget {
               controller: ctrl,
               keyboardType: TextInputType.url,
               decoration: const InputDecoration(
-                hintText: '192.168.101.59:8080',
+                hintText: '192.168.101.59:8000',
                 prefixText: 'http://',
                 border: OutlineInputBorder(),
                 isDense: true,
