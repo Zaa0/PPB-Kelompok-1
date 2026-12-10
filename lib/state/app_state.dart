@@ -1099,12 +1099,6 @@ class AppState extends ChangeNotifier {
     }
     _pollInFlight = true;
     try {
-      if (menungguKunci(roomId)) {
-        // Chat terbuka tapi kunci belum diterima: tanya server tiap beberapa
-        // detik, begitu amplopnya datang pesan langsung bisa dibaca.
-        await _ambilAmplopBilaAda(roomId);
-        if (menungguKunci(roomId)) return;
-      }
       final after = _lastMessageId[roomId];
       final sinkron = _sinkronPesan[roomId];
       final hasil = await _api!.syncMessages(
