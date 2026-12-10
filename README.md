@@ -6,7 +6,7 @@ Tugas kelompok mata kuliah Pemrograman Perangkat Bergerak, Teknik Informatika, U
 
 ## Status
 
-Phase 3 - integrasi API. Belum final.
+Phase 4 - Quality Engineering & Release Candidate. Belum final.
 
 ## Kelompok 1
 
